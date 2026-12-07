@@ -496,3 +496,64 @@ describe('tự chuyển tiền 35/65', () => {
     });
   });
 });
+
+describe('cân bằng chủ động (lượt định kỳ)', () => {
+  const unit: TradeUnit = { csgoempire: 10, polymarket: 18, minFraction: 1 };
+
+  it('đủ dự trữ → không chuyển, không ghi lịch sử', async () => {
+    const { ex, store, events } = setup(
+      { csgoempire: 50, polymarket: 100 },
+      {},
+      {},
+      unit,
+    );
+    const r = await ex.run('p1', 'scheduled');
+    expect(r).toMatchObject({ status: 'SUCEED', data: { state: 'skipped' } });
+    expect((r as { data: { reason: string } }).data.reason).toMatch(
+      /^RESERVE_OK/,
+    );
+    expect(await store.list(10)).toHaveLength(0);
+    expect(events).toHaveLength(0);
+  });
+
+  it('csgoempire sắp cạn → nạp đủ dự trữ 3 lệnh (không chỉ 1)', async () => {
+    const { ex, gateway } = setup(
+      { csgoempire: 5, polymarket: 300 },
+      { reserveTrades: 3 },
+      {},
+      unit,
+    );
+    const r = await ex.run('p1', 'scheduled');
+    expect(r).toMatchObject({
+      status: 'SUCEED',
+      data: { state: 'completed', amountUsd: 25, trigger: 'scheduled' },
+    });
+    expect(gateway.sendFromPolymarket).toHaveBeenCalledWith(
+      expect.anything(),
+      25,
+      EMPIRE_DEP,
+      expect.any(Function),
+    );
+  });
+
+  it('chạy thử lặp lại cùng kết quả → chỉ ghi lịch sử một lần', async () => {
+    const { ex, store, events } = setup(
+      { csgoempire: 10, polymarket: 90 },
+      { mode: 'dry_run' },
+    );
+    await ex.run('p1', 'scheduled');
+    const again = await ex.run('p1', 'scheduled');
+    expect(again).toMatchObject({ data: { state: 'dry_run' } });
+    expect(await store.list(10)).toHaveLength(1);
+    expect(events).toHaveLength(1);
+  });
+
+  it('đang hạ nhiệt sau lượt chuyển → lượt định kỳ chờ', async () => {
+    const { ex } = setup({ csgoempire: 10, polymarket: 390 });
+    await ex.run('p1', 'auto');
+    expect(await ex.run('p1', 'scheduled')).toEqual({
+      status: 'FAILED',
+      reason: 'REBALANCE_COOLDOWN',
+    });
+  });
+});

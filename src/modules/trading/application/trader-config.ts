@@ -70,6 +70,8 @@ export function buildTraderConfig(input: {
         oneClickMinPrice: 0,
         maxNetMargin: 0,
         minDailyMargin: 0,
+        minProfitUsd: 0,
+        minFillRatio: 0,
       },
       matchExposureCapUsd: settings.matchExposureCapUsd,
     };

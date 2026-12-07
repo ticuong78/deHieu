@@ -53,6 +53,7 @@ import { ReconcileAdmin } from './application/reconcile-admin.js';
 import { ReconcileAlerts } from './application/reconcile-alerts.js';
 import { RebalanceAdvisor } from './application/rebalance-advisor.js';
 import { RebalanceExecutor } from './application/rebalance-executor.js';
+import { RebalanceScheduler } from './application/rebalance-scheduler.js';
 import {
   InMemoryRebalanceTransferStore,
   RedisRebalanceTransferStore,
@@ -62,6 +63,12 @@ import {
   type OpsEventBus,
 } from '../../shared/application/ops-event-bus.js';
 import { AccountReportAdmin } from './application/account-report-admin.js';
+import {
+  EQUITY_REPOSITORY,
+  EquityAdmin,
+  type EquityRepository,
+} from './application/equity.js';
+import { DrizzleEquityRepository } from './infrastructure/persistence/drizzle/drizzle-equity.repository.js';
 import {
   POLYMARKET_RESOLUTION_SOURCE,
   SettlementAdmin,
@@ -103,6 +110,10 @@ const SETTLEMENT_MS = 10 * 60_000;
 /** Nhịp gỡ kèo On click đã hết hạn (ghi lịch sử). */
 const ONE_CLICK_SWEEP_MS = 10_000;
 const EMPIRE_CASE_CHECK_MS = 5 * 60_000;
+/** Nhịp job checkpoint vốn: đã có checkpoint hôm nay thì nhịp chỉ là một truy vấn nhỏ. */
+const EQUITY_TICK_MS = 60_000;
+/** Nhịp kiểm tra cân bằng chủ động (chu kỳ thật = "Kiểm tra mỗi" trong cài đặt). */
+const REBALANCE_TICK_MS = 60_000;
 
 /**
  * Auto trade. Worker trader (task `trader.arbitrage`) là một consumer của ConsumerHub;
@@ -222,6 +233,30 @@ const EMPIRE_CASE_CHECK_MS = 5 * 60_000;
       },
     },
     {
+      provide: RebalanceScheduler,
+      inject: [
+        TRADING_SETTINGS_STORE,
+        TRADER_PROFILE_REPOSITORY,
+        RebalanceExecutor,
+        RebalanceAdvisor,
+      ],
+      useFactory: (
+        settings: TradingSettingsStore,
+        profiles: TraderProfileRepository,
+        executor: RebalanceExecutor,
+        advisor: RebalanceAdvisor,
+      ) => {
+        const log = new Logger('RebalanceScheduler');
+        return new RebalanceScheduler(
+          settings,
+          profiles,
+          executor,
+          advisor,
+          (e) => log.warn(`cân bằng chủ động: ${String(e)}`),
+        );
+      },
+    },
+    {
       provide: AccountCheckAdmin,
       inject: [TRADING_ACCOUNT_REPOSITORY, TRADING_ACCOUNT_CHECKER],
       useFactory: (
@@ -281,6 +316,36 @@ const EMPIRE_CASE_CHECK_MS = 5 * 60_000;
       inject: [TRADING_ACCOUNT_REPOSITORY, TRADE_SETTLEMENT_REPOSITORY],
       useFactory: (a: TradingAccountRepository, r: TradeSettlementRepository) =>
         new AccountReportAdmin(a, r),
+    },
+    {
+      provide: EQUITY_REPOSITORY,
+      inject: [TransactionContext],
+      useFactory: (tx: TransactionContext) => new DrizzleEquityRepository(tx),
+    },
+    {
+      provide: EquityAdmin,
+      inject: [
+        EQUITY_REPOSITORY,
+        TRADING_ACCOUNT_REPOSITORY,
+        TRADING_ACCOUNT_CHECKER,
+        TRADE_SETTLEMENT_REPOSITORY,
+        TRADER_PROFILE_REPOSITORY,
+      ],
+      useFactory: (
+        r: EquityRepository,
+        a: TradingAccountRepository,
+        c: TradingAccountChecker,
+        t: TradeSettlementRepository,
+        p: TraderProfileRepository,
+      ) =>
+        new EquityAdmin(
+          r,
+          a,
+          c,
+          t,
+          p,
+          process.env.EQUITY_TIME_ZONE || 'Asia/Ho_Chi_Minh',
+        ),
     },
     {
       provide: TRADING_SETTINGS_STORE,
@@ -475,6 +540,8 @@ export class TradingModule implements OnModuleInit, OnApplicationShutdown {
   private _settle: ReturnType<typeof setInterval> | null = null;
   private _cases: ReturnType<typeof setInterval> | null = null;
   private _caseStart: ReturnType<typeof setTimeout> | null = null;
+  private _equityTimer: ReturnType<typeof setInterval> | null = null;
+  private _rebalanceTimer: ReturnType<typeof setInterval> | null = null;
   private _openingCases = false;
   /** Lượt đối chiếu cấu hình đang chạy (lượt chậm vì mở Chrome thì nhịp sau bỏ qua, không chồng lên). */
   private _reconciling: Promise<unknown> | null = null;
@@ -491,6 +558,9 @@ export class TradingModule implements OnModuleInit, OnApplicationShutdown {
     @Inject(ReconcileAlerts) private readonly _alerts: ReconcileAlerts,
     @Inject(TRADING_ACCOUNT_REPOSITORY)
     private readonly _accounts: TradingAccountRepository,
+    @Inject(EquityAdmin) private readonly _equity: EquityAdmin,
+    @Inject(RebalanceScheduler)
+    private readonly _rebalance: RebalanceScheduler,
   ) {}
 
   async onModuleInit() {
@@ -569,17 +639,24 @@ export class TradingModule implements OnModuleInit, OnApplicationShutdown {
             !account.enabled ||
             account.config.venue !== 'csgoempire' ||
             (!account.config.autoDailyCase && !account.config.autoBonusCases)
-          ) continue;
+          )
+            continue;
           try {
             const opened = await this._live.openRewardCases(account);
             if (opened.length)
-              this._logger.log(`${account.label}: đã bấm mở ${opened.join(', ')}`);
+              this._logger.log(
+                `${account.label}: đã bấm mở ${opened.join(', ')}`,
+              );
           } catch (error) {
-            this._logger.warn(`${account.label}: kiểm tra rương thưởng lỗi — ${error instanceof Error ? error.message : String(error)}`);
+            this._logger.warn(
+              `${account.label}: kiểm tra rương thưởng lỗi — ${error instanceof Error ? error.message : String(error)}`,
+            );
           }
         }
       } catch (error) {
-        this._logger.warn(`kiểm tra rương thưởng lỗi — ${error instanceof Error ? error.message : String(error)}`);
+        this._logger.warn(
+          `kiểm tra rương thưởng lỗi — ${error instanceof Error ? error.message : String(error)}`,
+        );
       } finally {
         this._openingCases = false;
       }
@@ -588,6 +665,39 @@ export class TradingModule implements OnModuleInit, OnApplicationShutdown {
     this._cases.unref();
     this._caseStart = setTimeout(() => void openCases(), 45_000);
     this._caseStart.unref();
+    // checkpoint vốn mỗi ngày: nhịp đầu tiên sau 0h00 chụp số dư thật mọi tài khoản đang bật
+    const equity = () =>
+      this._equity
+        .tick()
+        .then((n) => {
+          if (n)
+            this._logger.log(
+              `checkpoint vốn ${this._equity.today()}: đã ghi ${n} tài khoản`,
+            );
+          for (const [id, e] of Object.entries(this._equity.status().errors))
+            if (Date.now() - e.at < EQUITY_TICK_MS)
+              this._logger.warn(`checkpoint vốn ${id}: ${e.error}`);
+        })
+        .catch((e: unknown) => {
+          const cause = e instanceof Error ? e.cause : undefined;
+          const why =
+            cause instanceof Error
+              ? cause.message
+              : e instanceof Error
+                ? e.message.split('\n')[0]
+                : String(e);
+          this._logger.warn(
+            `checkpoint vốn lỗi: ${why}${/equity_snapshots|cash_flows/.test(why) ? ' — chưa chạy migration? Chạy: pnpm db:migrate' : ''}`,
+          );
+        });
+    this._equityTimer = setInterval(() => void equity(), EQUITY_TICK_MS);
+    this._equityTimer.unref();
+    // cân bằng chủ động: chuyển tiền giữa hai sàn lúc rảnh tay, trước khi lệnh sau hủy vì hết tiền
+    this._rebalanceTimer = setInterval(
+      () => void this._rebalance.tick(),
+      REBALANCE_TICK_MS,
+    );
+    this._rebalanceTimer.unref();
   }
 
   onApplicationShutdown() {
@@ -596,5 +706,7 @@ export class TradingModule implements OnModuleInit, OnApplicationShutdown {
     if (this._settle) clearInterval(this._settle);
     if (this._cases) clearInterval(this._cases);
     if (this._caseStart) clearTimeout(this._caseStart);
+    if (this._equityTimer) clearInterval(this._equityTimer);
+    if (this._rebalanceTimer) clearInterval(this._rebalanceTimer);
   }
 }

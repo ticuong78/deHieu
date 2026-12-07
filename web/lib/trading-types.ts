@@ -140,6 +140,10 @@ export interface RiskLimits {
   maxNetMargin: number;
   /** Lãi tối thiểu mỗi ngày khóa vốn (margin ÷ số ngày tới khi trận có kết quả, vd 0.01 = 1%/ngày). 0 = tắt. */
   minDailyMargin: number;
+  /** Bộ lọc lệnh bot: lãi ròng dự kiến tối thiểu (USD) trên sổ lệnh thật lúc vào. 0 = tắt. */
+  minProfitUsd: number;
+  /** Bộ lọc lệnh bot: tiền vào được ÷ tiền mục tiêu của hạng tối thiểu (0–1). 0 = tắt. */
+  minFillRatio: number;
 }
 
 export const DEFAULT_RISK: RiskLimits = {
@@ -152,6 +156,8 @@ export const DEFAULT_RISK: RiskLimits = {
   oneClickMinPrice: 0.5,
   maxNetMargin: 0.15,
   minDailyMargin: 0,
+  minProfitUsd: 0,
+  minFillRatio: 0,
 };
 
 /** Kết quả của kèo On click (lọc lịch sử). */
@@ -222,6 +228,12 @@ export interface RebalanceSettings {
   maxPerTransferUsd: number;
   maxPerDayUsd: number;
   minTransferUsd: number;
+  /** Cân bằng chủ động: định kỳ chuyển trước khi một bên cạn tiền. Bản backend cũ không có. */
+  proactive?: boolean;
+  checkEveryMin?: number;
+  quietMin?: number;
+  reserveTrades?: number;
+  driftPct?: number;
 }
 
 export interface TradingSettings {
@@ -320,6 +332,8 @@ export interface TradeDetail {
   /** Kèo chuyển On click: giá bán thấp nhất lúc đó và ngưỡng của profile. */
   minAsk?: number;
   oneClickMinPrice?: number;
+  /** Bộ lọc lệnh của profile lúc bỏ qua LOW_PROFIT; fill = tiền vào được ÷ tiền mục tiêu. */
+  filter?: { minProfitUsd: number; minFillRatio: number; fill: number };
 }
 
 export interface TradeAttempt {
@@ -589,7 +603,7 @@ export interface RebalanceTransfer {
   id: string;
   profileId: string;
   profileName: string;
-  trigger: 'auto' | 'manual';
+  trigger: 'auto' | 'manual' | 'scheduled';
   mode: 'dry_run' | 'live';
   from: 'csgoempire' | 'polymarket' | null;
   to: 'csgoempire' | 'polymarket' | null;
@@ -607,4 +621,68 @@ export interface RebalanceTransfersView {
   transfers: RebalanceTransfer[];
   /** profileId → lý do tự chuyển đang bị chặn. */
   blocked: Record<string, string>;
+}
+
+// ------------------------------------------------------------- vốn theo ngày
+
+export type EquityPeriod = 'day' | 'week' | 'month' | 'quarter' | 'year';
+export type CashFlowKind = 'deposit' | 'withdrawal' | 'adjustment';
+
+export interface CashFlow {
+  id: string;
+  accountId: string;
+  kind: CashFlowKind;
+  /** Có dấu: nạp > 0, rút < 0. */
+  amount: number;
+  at: number;
+  note: string;
+  by: string | null;
+  createdAt: number;
+}
+
+export interface EquityVenueTotals {
+  cash: number;
+  positions: number;
+  openStake: number;
+  total: number;
+}
+
+export interface EquityPoint {
+  day: string;
+  takenAt: number;
+  total: number;
+  byVenue: Record<TradingVenue, EquityVenueTotals>;
+  accounts: { accountId: string; venue: TradingVenue; label: string; total: number; takenAt: number }[];
+}
+
+export interface EquityRow {
+  key: string;
+  start: EquityPoint;
+  end: EquityPoint;
+  open: boolean;
+  change: number;
+  deposits: number;
+  withdrawals: number;
+  adjustments: number;
+  pnl: number;
+  pnlPct: number | null;
+  flows: CashFlow[];
+  incomparable: boolean;
+  unexplained: boolean;
+}
+
+export interface EquityReport {
+  timeZone: string;
+  period: EquityPeriod;
+  generatedAt: number;
+  points: EquityPoint[];
+  rows: EquityRow[];
+  pendingFlows: CashFlow[];
+}
+
+export interface EquityStatus {
+  timeZone: string;
+  today: string;
+  running: boolean;
+  errors: Record<string, { at: number; error: string }>;
 }

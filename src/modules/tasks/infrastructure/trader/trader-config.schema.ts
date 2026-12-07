@@ -75,6 +75,10 @@ export const TraderConfigSchema = z.object({
     maxNetMargin: z.number().min(0).max(10).default(0),
     // lãi tối thiểu mỗi ngày khóa vốn; 0 = tắt (app cũ không gửi)
     minDailyMargin: z.number().min(0).max(10).default(0),
+    // lãi ròng dự kiến tối thiểu (USD) của lệnh bot sau khi ăn sổ lệnh + làm tròn; 0 = tắt (app cũ không gửi)
+    minProfitUsd: nonNeg.default(0),
+    // tiền chân sách vào được ÷ tiền mục tiêu của hạng tối thiểu (0–1); 0 = tắt (app cũ không gửi)
+    minFillRatio: z.number().min(0).max(1).default(0),
   }),
   matchExposureCapUsd: nonNeg,
 });

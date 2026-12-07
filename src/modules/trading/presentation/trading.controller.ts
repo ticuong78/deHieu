@@ -47,6 +47,11 @@ import {
   SETTLE_WINNERS,
   SettlementAdmin,
 } from '../application/trade-settlement.js';
+import {
+  CASH_FLOW_KINDS,
+  EQUITY_PERIODS,
+  EquityAdmin,
+} from '../application/equity.js';
 
 const money = z.number().min(0).max(1_000_000);
 const evmAddress = z
@@ -150,6 +155,10 @@ const ProfileBody = z.object({
       maxNetMargin: z.number().min(0).max(10).default(0.15),
       /** Lãi tối thiểu mỗi ngày khóa vốn (margin ÷ số ngày tới khi trận có kết quả); 0 = tắt. */
       minDailyMargin: z.number().min(0).max(10).default(0),
+      /** Lãi ròng dự kiến tối thiểu (USD) của lệnh bot sau khi đọc sổ lệnh; 0 = tắt. */
+      minProfitUsd: money.default(0),
+      /** Tiền vào được ÷ tiền mục tiêu của hạng tối thiểu (0–1); 0 = tắt. */
+      minFillRatio: z.number().min(0).max(1).default(0),
     })
     .default({
       minNetMargin: 0.01,
@@ -161,6 +170,8 @@ const ProfileBody = z.object({
       oneClickMinPrice: 0.5,
       maxNetMargin: 0.15,
       minDailyMargin: 0,
+      minProfitUsd: 0,
+      minFillRatio: 0,
     }),
 });
 
@@ -173,6 +184,11 @@ const SettingsBody = z.object({
       maxPerTransferUsd: money,
       maxPerDayUsd: money,
       minTransferUsd: money,
+      proactive: z.boolean(),
+      checkEveryMin: z.number().min(1).max(1440),
+      quietMin: z.number().min(0).max(1440),
+      reserveTrades: z.number().int().min(1).max(50),
+      driftPct: z.number().min(1).max(50),
     })
     .partial()
     .optional(),
@@ -202,6 +218,25 @@ const AccountReportQuery = z.object({
     ),
   tz: z.string().max(64).optional(),
   since: z.coerce.number().int().positive().optional(),
+});
+const EquityQuery = z.object({
+  period: z.enum(EQUITY_PERIODS).default('day'),
+  /** Chỉ hai tài khoản của profile này; bỏ trống = mọi tài khoản. */
+  profileId: z.string().min(1).optional(),
+  since: z.coerce.number().int().positive().optional(),
+});
+const FlowQuery = z.object({
+  profileId: z.string().min(1).optional(),
+  since: z.coerce.number().int().positive().optional(),
+});
+const CashFlowBody = z.object({
+  accountId: z.string().min(1),
+  kind: z.enum(CASH_FLOW_KINDS),
+  /** Nạp/rút: số dương (rút tự ghi âm). Điều chỉnh: có dấu. */
+  amount: z.number().finite().min(-1_000_000).max(1_000_000),
+  /** Lúc tiền vào/ra tài khoản (Unix ms); bỏ trống = bây giờ. */
+  at: z.number().int().positive().optional(),
+  note: z.string().trim().max(500).default(''),
 });
 const SettlementBody = z.object({ winner: z.enum(SETTLE_WINNERS) });
 
@@ -286,7 +321,79 @@ export class TradingController {
     @Inject(ReconcileAdmin) private readonly _reconcile: ReconcileAdmin,
     @Inject(RebalanceAdvisor) private readonly _rebalance: RebalanceAdvisor,
     @Inject(RebalanceExecutor) private readonly _transfer: RebalanceExecutor,
+    @Inject(EquityAdmin) private readonly _equity: EquityAdmin,
   ) {}
+
+  // ------------------------------------------------------------- vốn theo ngày
+
+  @Get('equity')
+  @RequirePermissions(P.READ)
+  @ApiOperation({
+    summary: 'Vốn thật theo ngày / tuần / tháng / quý / năm',
+    description:
+      'Quyền: trading:read. Checkpoint 0h00 mỗi ngày: Polymarket Portfolio (Cash + vị thế) + Cash csgoempire + tiền cược csgoempire chưa có kết quả. Lãi thật của kỳ = vốn thay đổi − nạp/rút tay ghi ở nhật ký.',
+  })
+  @ApiZodQuery(EquityQuery)
+  async equity(@Query() q: unknown) {
+    return unwrap(await this._equity.report(EquityQuery.parse(q)));
+  }
+
+  @Get('equity/status')
+  @RequirePermissions(P.READ)
+  @ApiOperation({ summary: 'Trạng thái job checkpoint vốn hôm nay' })
+  equityStatus() {
+    return this._equity.status();
+  }
+
+  @Post('equity/snapshot')
+  @HttpCode(200)
+  @RequirePermissions(P.MANAGE)
+  @ApiOperation({
+    summary: 'Chụp lại checkpoint vốn hôm nay ngay bây giờ',
+    description:
+      'Quyền: trading:manage. Đọc số dư thật mọi tài khoản đang bật và ghi đè checkpoint của ngày hôm nay.',
+  })
+  async equitySnapshot() {
+    const saved = await this._equity.tick(Date.now(), true);
+    return { saved, status: this._equity.status() };
+  }
+
+  @Get('equity/flows')
+  @RequirePermissions(P.READ)
+  @ApiOperation({ summary: 'Nhật ký nạp/rút tay' })
+  @ApiZodQuery(FlowQuery)
+  async cashFlows(@Query() q: unknown) {
+    return unwrap(await this._equity.listFlows(FlowQuery.parse(q)));
+  }
+
+  @Post('equity/flows')
+  @RequirePermissions(P.MANAGE)
+  @ApiOperation({
+    summary: 'Ghi một lần nạp/rút tay',
+    description:
+      'Quyền: trading:manage. Giải thích vốn tăng vọt / tụt mạnh không do giao dịch; báo cáo trừ khoản này khỏi lãi thật.',
+  })
+  @ApiZodBody(CashFlowBody)
+  async addCashFlow(
+    @Body() body: unknown,
+    @CurrentPrincipal() principal?: { id: string },
+  ) {
+    const b = CashFlowBody.parse(body);
+    return unwrap(
+      await this._equity.addFlow({
+        ...b,
+        at: b.at ?? Date.now(),
+        by: principal?.id ?? null,
+      }),
+    );
+  }
+
+  @Delete('equity/flows/:id')
+  @RequirePermissions(P.MANAGE)
+  @ApiOperation({ summary: 'Xóa một dòng nhật ký nạp/rút' })
+  async deleteCashFlow(@Param('id') id: string) {
+    return unwrap(await this._equity.deleteFlow(id));
+  }
 
   // ------------------------------------------------------------- tài khoản
 

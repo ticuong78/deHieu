@@ -209,3 +209,50 @@ export const drizzleOneClickHistoryTable = pgTable(
     index('one_click_history_first_idx').on(t.firstAt),
   ],
 );
+
+/**
+ * Checkpoint vốn thật mỗi ngày (mỗi tài khoản × ngày một dòng), chụp ngay sau 0h00 theo múi giờ cấu hình.
+ * total = cash + positions (polymarket) + openStake (csgoempire: tiền cược chưa có kết quả).
+ */
+export const drizzleEquitySnapshotsTable = pgTable(
+  'equity_snapshots',
+  {
+    accountId: text('account_id').notNull(),
+    /** YYYY-MM-DD theo time_zone. */
+    day: text('day').notNull(),
+    venue: text('venue').notNull(),
+    label: text('label').notNull(),
+    timeZone: text('time_zone').notNull(),
+    takenAt: timestamp('taken_at', { withTimezone: true }).notNull(),
+    cash: doublePrecision('cash').notNull(),
+    positions: doublePrecision('positions').notNull(),
+    openStake: doublePrecision('open_stake').notNull(),
+    total: doublePrecision('total').notNull(),
+    /** 'auto' | 'manual'. */
+    source: text('source').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.accountId, t.day] }),
+    index('equity_snapshots_taken_idx').on(t.takenAt),
+  ],
+);
+
+/** Nhật ký nạp/rút tay: giải thích các lần vốn tăng vọt / tụt mạnh không do giao dịch. */
+export const drizzleCashFlowsTable = pgTable(
+  'cash_flows',
+  {
+    id: text('id').primaryKey(),
+    accountId: text('account_id').notNull(),
+    /** 'deposit' | 'withdrawal' | 'adjustment'. */
+    kind: text('kind').notNull(),
+    /** Có dấu: nạp > 0, rút < 0. */
+    amount: doublePrecision('amount').notNull(),
+    at: timestamp('at', { withTimezone: true }).notNull(),
+    note: text('note').notNull(),
+    by: text('by'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (t) => [index('cash_flows_account_at_idx').on(t.accountId, t.at)],
+);

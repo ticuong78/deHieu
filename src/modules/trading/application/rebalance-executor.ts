@@ -4,6 +4,7 @@ import {
   EMPIRE_SHARE,
   improves,
   planForTrades,
+  planProactive,
   planRebalance,
   type RebalancePlan,
   type TradeUnit,
@@ -85,6 +86,8 @@ export interface RebalanceGateway {
   ): Promise<boolean>;
 }
 
+export type RebalanceTrigger = 'auto' | 'manual' | 'scheduled';
+
 export const TRANSFER_STATES = [
   'dry_run',
   'skipped',
@@ -102,7 +105,8 @@ export interface RebalanceTransfer {
   readonly id: string;
   readonly profileId: string;
   readonly profileName: string;
-  readonly trigger: 'auto' | 'manual';
+  /** auto = sau lệnh hủy vì hết tiền; scheduled = kiểm tra định kỳ (chủ động); manual = người bấm. */
+  readonly trigger: RebalanceTrigger;
   readonly mode: 'dry_run' | 'live';
   readonly from: TradingVenue | null;
   readonly to: TradingVenue | null;
@@ -182,6 +186,11 @@ const DEFAULT_OPTIONS: RebalanceExecutorOptions = {
  */
 export class RebalanceExecutor {
   private readonly _running = new Set<string>();
+  /**
+   * Kết quả gần nhất của lượt định kỳ mỗi profile (mã lý do bỏ qua / "sẽ chuyển"): lượt định kỳ lặp lại
+   * đúng kết quả cũ thì KHÔNG ghi lịch sử nữa (không spam mỗi 15 phút).
+   */
+  private readonly _lastScheduled = new Map<string, string>();
 
   constructor(
     private readonly _gateway: RebalanceGateway,
@@ -260,11 +269,11 @@ export class RebalanceExecutor {
    */
   async run(
     profileId: string,
-    trigger: 'auto' | 'manual',
+    trigger: RebalanceTrigger,
   ): Promise<OperationStatus<RebalanceTransfer>> {
     const settings = (await this._settings.get()).rebalance;
     if (settings.mode === 'off')
-      return trigger === 'auto'
+      return trigger !== 'manual'
         ? { status: 'FAILED', reason: 'REBALANCE_OFF' }
         : {
             status: 'FAILED',
@@ -276,7 +285,7 @@ export class RebalanceExecutor {
         status: 'FAILED',
         reason: 'REBALANCE_BUSY: đang có lượt chuyển',
       };
-    if (trigger === 'auto' && (await this._store.coolingDown(profileId)))
+    if (trigger !== 'manual' && (await this._store.coolingDown(profileId)))
       return { status: 'FAILED', reason: 'REBALANCE_COOLDOWN' };
     const block = await this._store.blocked(profileId);
     if (block)
@@ -300,7 +309,7 @@ export class RebalanceExecutor {
 
   private async _once(
     profileId: string,
-    trigger: 'auto' | 'manual',
+    trigger: RebalanceTrigger,
     settings: RebalanceSettings,
   ): Promise<RebalanceTransfer> {
     const now = this._now();
@@ -327,8 +336,20 @@ export class RebalanceExecutor {
       await this._store.save(t).catch(this._onError);
       return t;
     };
+    const scheduled = trigger === 'scheduled';
+    /** Lượt định kỳ: chỉ ghi + báo khi kết quả khác lượt trước (mã `key`), không thì trả về lặng lẽ. */
+    const quietly = (key: string, p: Partial<RebalanceTransfer>) => {
+      if (this._lastScheduled.get(profileId) === key) {
+        t = { ...t, ...p, updatedAt: this._now() };
+        return Promise.resolve(t);
+      }
+      this._lastScheduled.set(profileId, key);
+      return this._finish(update, p);
+    };
     const skip = (reason: string) =>
-      this._finish(update, { state: 'skipped', reason });
+      scheduled
+        ? quietly(reason.split(':')[0]!, { state: 'skipped', reason })
+        : this._finish(update, { state: 'skipped', reason });
 
     if (!profile) return skip('PROFILE_NOT_FOUND');
     const accounts = await this._accounts.list();
@@ -355,7 +376,16 @@ export class RebalanceExecutor {
     const unit: TradeUnit | null = this._advisor.unitFor(profileId);
     t = { ...t, balances };
     let plan: RebalancePlan | null;
-    if (unit) {
+    if (scheduled) {
+      const d = planProactive(balances, unit, share, settings);
+      if (d.kind === 'hold') {
+        // ổn / chưa cần chuyển: không ghi lịch sử; lần sau có vấn đề thì ghi lại
+        this._lastScheduled.delete(profileId);
+        t = { ...t, state: 'skipped', reason: d.reason };
+        return t;
+      }
+      plan = d.plan;
+    } else if (unit) {
       const d = planForTrades(balances, unit, share);
       if (d?.kind === 'insufficient')
         return skip(
@@ -377,9 +407,13 @@ export class RebalanceExecutor {
     if (unit && plan.to === 'csgoempire') {
       // vào csgoempire không có mức nạp tối thiểu: chỉ chuyển ĐÚNG phần csgoempire còn thiếu để vào thêm
       // một lệnh đầy đủ (không làm tròn lên "Tối thiểu", không chuyển dư theo tỉ lệ)
+      // lượt định kỳ: nạp đủ dự trữ `reserveTrades` lệnh (không chỉ một lệnh) để khỏi chuyển lắt nhắt
       const have = balances.csgoempire;
-      const next =
-        (Math.floor(have / unit.csgoempire + 1e-9) + 1) * unit.csgoempire;
+      const trades = Math.max(
+        Math.floor(have / unit.csgoempire + 1e-9) + 1,
+        scheduled ? settings.reserveTrades : 0,
+      );
+      const next = trades * unit.csgoempire;
       const exact = ceil2(next - have);
       if (
         exact > 0 &&
@@ -474,11 +508,16 @@ export class RebalanceExecutor {
         );
     }
     t = { ...t, amountUsd: amount, destination };
-    if (settings.mode !== 'live')
-      return this._finish(update, {
+    if (settings.mode !== 'live') {
+      const p: Partial<RebalanceTransfer> = {
         state: 'dry_run',
-        reason: `Chạy thử: sẽ chuyển ${usd(amount)} ${NAME[plan.from]} → ${NAME[plan.to]} tới ${destination}`,
-      });
+        reason: `Chạy thử${scheduled ? ' (định kỳ)' : ''}: sẽ chuyển ${usd(amount)} ${NAME[plan.from]} → ${NAME[plan.to]} tới ${destination}`,
+      };
+      return scheduled
+        ? quietly(`DRY:${plan.from}:${amount.toFixed(2)}`, p)
+        : this._finish(update, p);
+    }
+    if (scheduled) this._lastScheduled.delete(profileId);
 
     // ------------------------------------------------------------ chuyển thật
     await update({ state: 'planned' });

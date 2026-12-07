@@ -52,6 +52,7 @@ export const REASON_LABEL: Record<string, string> = {
   POLYMARKET_NOT_FILLED: 'Polymarket không khớp — không vào BetBy',
   SUSPICIOUS_MARGIN: 'Margin cao bất thường — nghi giá cũ',
   LOW_DAILY_RETURN: 'Lãi theo ngày thấp — trận còn xa',
+  LOW_PROFIT: 'Lãi USD thực tế quá nhỏ — bộ lọc lệnh',
   LIVE_ALREADY_SUBMITTED: 'Cặp lệnh đã được gửi',
   NO_EDGE: 'Hết lãi sau phí',
   INSUFFICIENT_DEPTH: 'Sổ lệnh mỏng',
@@ -130,6 +131,8 @@ function explain(t: TradeAttempt, d: Detail): string {
       return `Số share mua được dưới lệnh tối thiểu của market (${d.sizing?.minShares ?? '—'} share). ${rest(t.reason)}`;
     case 'LOW_DAILY_RETURN':
       return `Lãi chia cho số ngày vốn bị khóa tới khi trận có kết quả (${rest(t.reason)}) dưới ngưỡng lãi tối thiểu mỗi ngày của profile/hạng, nên bỏ qua để dành tiền cho kèo trận gần lãi cao hơn. Kèo được xét lại mỗi lần làm mới: trận càng gần, lãi/ngày càng cao.`;
+    case 'LOW_PROFIT':
+      return `Tính trên sổ lệnh Polymarket lúc vào, lệnh chỉ đạt ${rest(t.reason)} — dưới bộ lọc lệnh của profile (lãi tối thiểu ${d.filter?.minProfitUsd ? usd(d.filter.minProfitUsd) : 'tắt'}, tỉ lệ vào được tối thiểu ${d.filter?.minFillRatio ? `${Math.round(d.filter.minFillRatio * 100)}%` : 'tắt'}). Bỏ qua để dành vốn và suất của hạng cho lệnh khác; kèo được đọc lại sổ lệnh theo nhịp.`;
     case 'ONE_CLICK':
       return `Giá bán thấp nhất Polymarket ${d.minAsk ?? '—'} ≥ ngưỡng On click ${d.oneClickMinPrice ?? '—'} của profile, nên bot không tự vào mà chuyển kèo sang trang On click chờ người bấm vào lệnh.`;
     case 'BUDGET_EXHAUSTED':

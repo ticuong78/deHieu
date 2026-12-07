@@ -64,6 +64,13 @@
       "when": 1792130981403,
       "tag": "0008_account_report",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1795069493621,
+      "tag": "0009_equity",
+      "breakpoints": true
     }
   ]
 }

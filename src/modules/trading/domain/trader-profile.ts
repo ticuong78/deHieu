@@ -55,6 +55,16 @@ export interface RiskLimits {
    * trận gần, lãi cao. Mỗi hạng có thể ghi đè. 0 = tắt.
    */
   readonly minDailyMargin: number;
+  /**
+   * Lãi ròng dự kiến tối thiểu (USD) của một lệnh bot, tính trên sổ lệnh thật lúc vào (sau phí, làm tròn).
+   * Kèo lãi % cao mà sổ lệnh mỏng → lãi vài cent → bỏ qua (LOW_PROFIT). Không áp cho lệnh bấm tay. 0 = tắt.
+   */
+  readonly minProfitUsd: number;
+  /**
+   * Tỉ lệ tối thiểu (0–1) giữa tiền chân sách vào được và tiền mục tiêu của hạng (vd 0.3 = phải vào
+   * được ≥ 30%). Không áp cho lệnh bấm tay. 0 = tắt.
+   */
+  readonly minFillRatio: number;
 }
 
 export const DEFAULT_RISK_LIMITS: RiskLimits = {
@@ -67,6 +77,8 @@ export const DEFAULT_RISK_LIMITS: RiskLimits = {
   oneClickMinPrice: 0.5,
   maxNetMargin: 0.15,
   minDailyMargin: 0,
+  minProfitUsd: 0,
+  minFillRatio: 0,
 };
 
 /** Profile có vào market này không. */
@@ -101,6 +113,10 @@ export function validateRiskLimits(r: RiskLimits): string | null {
     return 'maxNetMargin phải lớn hơn minNetMargin (hoặc 0 = tắt)';
   if (!(r.minDailyMargin >= 0 && r.minDailyMargin <= 10))
     return 'minDailyMargin phải trong [0, 10] (0 = tắt)';
+  if (!(r.minProfitUsd >= 0 && r.minProfitUsd <= 1_000_000))
+    return 'minProfitUsd phải ≥ 0 (0 = tắt)';
+  if (!(r.minFillRatio >= 0 && r.minFillRatio <= 1))
+    return 'minFillRatio phải trong [0, 1] (0 = tắt)';
   if (r.markets !== null && r.markets.length > 100)
     return 'markets tối đa 100 market';
   return null;

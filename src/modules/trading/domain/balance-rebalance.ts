@@ -227,3 +227,64 @@ export function planForTrades(
     },
   };
 }
+
+// ---------------------------------------------------------------------------------------------------
+// Cân bằng CHỦ ĐỘNG (theo chu kỳ, lúc rảnh tay): không chờ lệnh hủy vì hết tiền mới chuyển.
+
+export interface ProactiveOptions {
+  /** Mỗi bên phải đủ tiền cho ít nhất chừng này lệnh (theo tiền lệnh lớn nhất gần đây); thiếu → chuyển. */
+  readonly reserveTrades: number;
+  /** Chưa biết tiền một lệnh: chỉ chuyển khi tỉ lệ csgoempire lệch khỏi mục tiêu ≥ chừng này điểm %. */
+  readonly driftPct: number;
+}
+
+export type ProactiveDecision =
+  | {
+      readonly kind: 'transfer';
+      readonly plan: RebalancePlan;
+      /** trades = theo tiền lệnh gần đây; ratio = chưa có lệnh thật, theo tỉ lệ. */
+      readonly basis: 'trades' | 'ratio';
+    }
+  | { readonly kind: 'hold'; readonly reason: string };
+
+const fix1 = (n: number) => n.toFixed(1);
+
+/**
+ * Lượt kiểm tra định kỳ có nên chuyển không.
+ * - Biết tiền một lệnh: bên yếu hơn còn đủ `reserveTrades` lệnh → giữ nguyên. Thiếu → kế hoạch theo LỆNH
+ *   (planForTrades): chỉ chuyển khi vào được nhiều lệnh hơn; tổng không đủ thì báo cần nạp.
+ * - Chưa biết (chưa có lệnh thật từ lúc app chạy): theo tỉ lệ, có vùng đệm `driftPct` để không chuyển lắt nhắt.
+ */
+export function planProactive(
+  b: VenueBalances,
+  unit: TradeUnit | null,
+  empireShare: number,
+  o: ProactiveOptions,
+): ProactiveDecision {
+  const hold = (reason: string): ProactiveDecision => ({ kind: 'hold', reason });
+  if (unit) {
+    const e = b.csgoempire / unit.csgoempire;
+    const p = b.polymarket / unit.polymarket;
+    if (Math.min(e, p) + EPS >= o.reserveTrades)
+      return hold(
+        `RESERVE_OK: csgoempire đủ ${fix1(e)} lệnh, Polymarket đủ ${fix1(p)} lệnh (cần ≥ ${o.reserveTrades})`,
+      );
+    const d = planForTrades(b, unit, empireShare);
+    if (!d) return hold('INVALID_BALANCES');
+    if (d.kind === 'transfer')
+      return { kind: 'transfer', plan: d.plan, basis: 'trades' };
+    if (d.kind === 'insufficient')
+      return hold(
+        `INSUFFICIENT_TOTAL: tổng hai tài khoản ${d.totalUsd.toFixed(2)}$ < ${d.needUsd.toFixed(2)}$ cần cho một lệnh nhỏ nhất — nạp thêm`,
+      );
+    return hold('NO_GAIN: chuyển qua lại không vào thêm được lệnh nào');
+  }
+  const plan = planRebalance(b, empireShare);
+  if (!plan) return hold('BALANCED: hai tài khoản đã đúng tỉ lệ');
+  const drift = Math.abs(plan.currentEmpireShare - empireShare) * 100;
+  if (drift + EPS < o.driftPct)
+    return hold(
+      `WITHIN_BAND: csgoempire ${fix1(plan.currentEmpireShare * 100)}%, lệch ${fix1(drift)} điểm < ${o.driftPct} điểm`,
+    );
+  return { kind: 'transfer', plan, basis: 'ratio' };
+}

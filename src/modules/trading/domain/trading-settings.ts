@@ -11,6 +11,19 @@ export interface RebalanceSettings {
   readonly maxPerDayUsd: number;
   /** Chênh lệch dưới số này thì không chuyển (phí + tối thiểu của sàn). */
   readonly minTransferUsd: number;
+  /**
+   * Cân bằng CHỦ ĐỘNG: định kỳ kiểm tra và chuyển trước khi một bên cạn tiền (không chờ lệnh hủy vì
+   * hết tiền). Theo `mode` (chạy thử / thật), cùng hạn mức mỗi lần / mỗi ngày.
+   */
+  readonly proactive: boolean;
+  /** Bao lâu kiểm tra một lần (phút). */
+  readonly checkEveryMin: number;
+  /** "Rảnh tay": chỉ chuyển khi profile không vào lệnh thật nào trong chừng này phút. */
+  readonly quietMin: number;
+  /** Mỗi bên cần đủ tiền cho ít nhất chừng này lệnh; thiếu → chuyển. */
+  readonly reserveTrades: number;
+  /** Chưa biết tiền một lệnh: chuyển khi tỉ lệ csgoempire lệch khỏi 35% từ chừng này điểm % trở lên. */
+  readonly driftPct: number;
 }
 
 /** Cấu hình chung của auto trade (mọi profile). */
@@ -29,6 +42,11 @@ export const DEFAULT_REBALANCE_SETTINGS: RebalanceSettings = {
   maxPerTransferUsd: 100,
   maxPerDayUsd: 300,
   minTransferUsd: 5,
+  proactive: false,
+  checkEveryMin: 15,
+  quietMin: 3,
+  reserveTrades: 3,
+  driftPct: 10,
 };
 
 export const DEFAULT_TRADING_SETTINGS: TradingSettings = {
@@ -46,5 +64,19 @@ export function validateTradingSettings(s: TradingSettings): string | null {
     return 'rebalance.maxPerTransferUsd phải ≥ minTransferUsd';
   if (!(r.maxPerDayUsd >= r.maxPerTransferUsd))
     return 'rebalance.maxPerDayUsd phải ≥ maxPerTransferUsd';
+  if (typeof r.proactive !== 'boolean')
+    return 'rebalance.proactive phải là true/false';
+  if (!(r.checkEveryMin >= 1 && r.checkEveryMin <= 24 * 60))
+    return 'rebalance.checkEveryMin phải trong 1–1440 phút';
+  if (!(r.quietMin >= 0 && r.quietMin <= 24 * 60))
+    return 'rebalance.quietMin phải trong 0–1440 phút';
+  if (!(
+    Number.isInteger(r.reserveTrades) &&
+    r.reserveTrades >= 1 &&
+    r.reserveTrades <= 50
+  ))
+    return 'rebalance.reserveTrades phải là số nguyên 1–50';
+  if (!(r.driftPct >= 1 && r.driftPct <= 50))
+    return 'rebalance.driftPct phải trong 1–50 điểm %';
   return null;
 }

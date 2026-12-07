@@ -233,6 +233,11 @@ function BlockedCard({ profileId, name, reason, onDone }: { profileId: string; n
   );
 }
 
+const PROACTIVE: { value: 'on' | 'off'; label: string }[] = [
+  { value: 'off', label: 'Tắt' },
+  { value: 'on', label: 'Bật' },
+];
+
 const MODES: { value: RebalanceMode; label: string }[] = [
   { value: 'off', label: 'Tắt' },
   { value: 'dry_run', label: 'Chạy thử' },
@@ -256,7 +261,7 @@ export function RebalanceSettingsSection({ settings, onSaved }: { settings: Trad
   return (
     <Section
       title="Tự chuyển tiền (cân bằng 35/65)"
-      description="Lệnh thật bị hủy vì hết tiền → app đọc số dư mới của hai tài khoản trong profile và chuyển phần chênh về tỉ lệ csgoempire 35% / Polymarket 65%. Polymarket → csgoempire: đổi tiền giao dịch ra USDT (Polygon) gửi tới địa chỉ nạp csgoempire. csgoempire → Polymarket: rút USDT (Polygon) về địa chỉ nạp Polymarket. Chỉ gửi tới địa chỉ nạp đã lưu trong từng tài khoản."
+      description="Hai cách kích hoạt: (1) lệnh thật bị hủy vì hết tiền; (2) Cân bằng chủ động — định kỳ, lúc profile rảnh tay, bên nào không đủ tiền cho vài lệnh tới thì chuyển trước. App đọc số dư mới của hai tài khoản trong profile và chuyển phần chênh về tỉ lệ csgoempire 35% / Polymarket 65%. Polymarket → csgoempire: đổi tiền giao dịch ra USDT (Polygon) gửi tới địa chỉ nạp csgoempire. csgoempire → Polymarket: rút USDT (Polygon) về địa chỉ nạp Polymarket. Chỉ gửi tới địa chỉ nạp đã lưu trong từng tài khoản."
     >
       <div className="flex max-w-xl flex-col gap-4">
         <Field
@@ -282,6 +287,36 @@ export function RebalanceSettingsSection({ settings, onSaved }: { settings: Trad
             <NumInput id="rb-min" value={form.minTransferUsd} onValue={(v) => v !== undefined && set({ minTransferUsd: v })} />
           </Field>
         </div>
+        <Field
+          label="Cân bằng chủ động"
+          help={
+            form.proactive
+              ? `Mỗi ${form.checkEveryMin ?? 15} phút, profile chạy thật không vào lệnh nào trong ${form.quietMin ?? 3} phút → nếu một bên không đủ tiền cho ${form.reserveTrades ?? 3} lệnh (theo tiền lệnh lớn nhất 24 giờ qua) thì chuyển trước. Chưa có lệnh thật nào từ lúc app chạy → chuyển khi tỉ lệ lệch khỏi 35/65 từ ${form.driftPct ?? 10} điểm %. Theo Chế độ ở trên (chạy thử / thật) và cùng hạn mức.`
+              : 'Tắt: chỉ chuyển sau khi lệnh hủy vì hết tiền.'
+          }
+        >
+          <Segmented<'on' | 'off'>
+            value={form.proactive ? 'on' : 'off'}
+            onChange={(v) => set({ proactive: v === 'on' })}
+            options={PROACTIVE}
+          />
+        </Field>
+        {form.proactive ? (
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+            <Field label="Kiểm tra mỗi (phút)" htmlFor="rb-every">
+              <NumInput id="rb-every" value={form.checkEveryMin ?? 15} onValue={(v) => v !== undefined && set({ checkEveryMin: v })} />
+            </Field>
+            <Field label="Rảnh tay (phút)" htmlFor="rb-quiet" help="Không vào lệnh trong chừng này phút.">
+              <NumInput id="rb-quiet" value={form.quietMin ?? 3} onValue={(v) => v !== undefined && set({ quietMin: v })} />
+            </Field>
+            <Field label="Dự trữ (lệnh)" htmlFor="rb-reserve" help="Mỗi bên đủ tiền cho chừng này lệnh.">
+              <NumInput id="rb-reserve" value={form.reserveTrades ?? 3} onValue={(v) => v !== undefined && set({ reserveTrades: Math.round(v) })} />
+            </Field>
+            <Field label="Lệch tỉ lệ (điểm %)" htmlFor="rb-drift" help="Khi chưa biết tiền một lệnh.">
+              <NumInput id="rb-drift" value={form.driftPct ?? 10} onValue={(v) => v !== undefined && set({ driftPct: v })} />
+            </Field>
+          </div>
+        ) : null}
         <div className="flex gap-2">
           <Button
             variant="primary"
@@ -329,7 +364,7 @@ export function RebalanceSettingsSection({ settings, onSaved }: { settings: Trad
                 <TD className="num text-caption text-muted-fg">{time(t.createdAt)}</TD>
                 <TD className="text-muted-fg">
                   {t.profileName}
-                  <span className="block text-caption text-faint">{t.trigger === 'manual' ? 'bấm tay' : 'tự động'}</span>
+                  <span className="block text-caption text-faint">{t.trigger === 'manual' ? 'bấm tay' : t.trigger === 'scheduled' ? 'định kỳ' : 'sau lệnh hủy'}</span>
                 </TD>
                 <TD className="text-caption">{t.from && t.to ? `${VENUE[t.from]} → ${VENUE[t.to]}` : '—'}</TD>
                 <TD numeric className="num">{t.amountUsd > 0 ? usd(t.amountUsd) : '—'}</TD>

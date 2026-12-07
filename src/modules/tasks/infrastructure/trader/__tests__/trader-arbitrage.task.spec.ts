@@ -95,6 +95,8 @@ const config = (
     oneClickMinPrice: 0,
     maxNetMargin: 0,
     minDailyMargin: 0,
+    minProfitUsd: 0,
+    minFillRatio: 0,
   },
   matchExposureCapUsd: 0,
   ...over,
@@ -435,6 +437,8 @@ describe('TraderArbitrageTask (giấy)', () => {
           oneClickMinPrice: 0,
           maxNetMargin: 0,
           minDailyMargin: 0,
+          minProfitUsd: 0,
+          minFillRatio: 0,
         },
       }),
     );
@@ -724,6 +728,46 @@ describe('TraderArbitrageTask (giấy)', () => {
     expect(trades(t)[0]?.reason).toMatch(
       /^SUSPICIOUS_MARGIN: margin kèo .*% > ngưỡng 1\.00% — nghi giá cũ$/,
     );
+    await t.stop();
+  });
+
+  it('bộ lọc lệnh: lãi USD dự kiến dưới ngưỡng → bỏ qua LOW_PROFIT dù lãi % cao', async () => {
+    const t = start(new TraderArbitrageTask(), params('A'));
+    const base = config('A');
+    await t.command(
+      'config',
+      config('A', { risk: { ...base.risk, minProfitUsd: 5 } }),
+    );
+    // sổ lệnh mỏng: 12 share ở 0.4 → cược 6$, lãi ~1$ (≈10%)
+    asks = [{ price: '0.4', size: '12' }];
+    await until(() => hub.consumers.has('trader:A'));
+    hub.broadcast({ type: 'signal', kind: 'issued', signal: signal('s6p') });
+    await until(() => trades(t).length === 1);
+    expect(trades(t)[0]?.status).toBe('skipped');
+    expect(trades(t)[0]?.reason).toMatch(
+      /^LOW_PROFIT: lãi dự kiến \d+\.\d{2}\$ < tối thiểu 5\$/,
+    );
+    await t.stop();
+  });
+
+  it('bộ lọc lệnh: chỉ vào được phần nhỏ tiền mục tiêu → LOW_PROFIT; sổ lệnh đủ dày → vào', async () => {
+    const t = start(new TraderArbitrageTask(), params('A'));
+    const base = config('A');
+    await t.command(
+      'config',
+      config('A', {
+        risk: { ...base.risk, minFillRatio: 0.5, minProfitUsd: 1 },
+      }),
+    );
+    asks = [{ price: '0.4', size: '12' }];
+    await until(() => hub.consumers.has('trader:A'));
+    hub.broadcast({ type: 'signal', kind: 'issued', signal: signal('s6f') });
+    await until(() => trades(t).length === 1);
+    expect(trades(t)[0]?.reason).toMatch(/^LOW_PROFIT: .*\(24%\) < 50%/);
+    asks = null;
+    hub.broadcast({ type: 'signal', kind: 'issued', signal: signal('s6g') });
+    await until(() => trades(t).length === 2);
+    expect(trades(t)[1]?.status).toBe('paper_filled');
     await t.stop();
   });
 

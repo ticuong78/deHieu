@@ -767,6 +767,38 @@ function ProfileForm({
             />
           </Field>
           <Field
+            label="Bộ lọc lệnh: lãi tối thiểu mỗi lệnh ($)"
+            htmlFor="pf-minprofit"
+            help="Lãi ròng dự kiến (USD, sau phí và làm tròn) tính trên sổ lệnh Polymarket THẬT lúc vào, không phải margin lý thuyết của kèo. Kèo lãi 15% mà sổ lệnh chỉ đủ vài đô → lãi vài cent → bỏ qua (Lãi USD thực tế quá nhỏ), để dành vốn và suất của hạng cho lệnh khác. Không áp cho lệnh bấm tay ở On click. 0 = tắt."
+          >
+            <NumInput
+              id="pf-minprofit"
+              value={risk.minProfitUsd ?? 0}
+              onValue={(v) =>
+                v !== undefined &&
+                v >= 0 &&
+                v <= 1_000_000 &&
+                setRisk({ ...risk, minProfitUsd: v })
+              }
+            />
+          </Field>
+          <Field
+            label="Bộ lọc lệnh: vào được tối thiểu (% tiền mục tiêu)"
+            htmlFor="pf-minfill"
+            help="Tiền chân csgoempire vào được (theo độ sâu sổ lệnh) ÷ tiền mục tiêu của hạng. Vd 30: hạng 100$ mà sổ lệnh chỉ cho vào 20$ → bỏ qua. Không áp cho lệnh bấm tay ở On click. 0 = tắt."
+          >
+            <NumInput
+              id="pf-minfill"
+              value={+((risk.minFillRatio ?? 0) * 100).toFixed(2)}
+              onValue={(v) =>
+                v !== undefined &&
+                v >= 0 &&
+                v <= 100 &&
+                setRisk({ ...risk, minFillRatio: v / 100 })
+              }
+            />
+          </Field>
+          <Field
             label="Chuyển On click khi giá bán thấp nhất ≥"
             htmlFor="pf-oneclick"
             help="Giá ask thấp nhất trên sổ lệnh Polymarket (0–1). Đạt ngưỡng → bot KHÔNG tự vào, kèo hiện ở trang On click (mục Vận hành) để người bấm vào lệnh. 0 = tắt (bot vào mọi kèo)."

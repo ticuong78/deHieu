@@ -16,6 +16,7 @@ import {
   Settings2,
   Tags,
   Waypoints,
+  Wallet,
   Zap,
 } from 'lucide-react';
 
@@ -51,6 +52,7 @@ export const NAV_GROUPS: { label: string | null; items: NavItem[] }[] = [
       { icon: Bot, label: 'Consumer', href: '/consumer' },
       { icon: Coins, label: 'Auto trade', href: '/giao-dich' },
       { icon: MousePointerClick, label: 'On click', href: '/on-click' },
+      { icon: Wallet, label: 'Vốn theo ngày', href: '/von', short: 'Vốn' },
     ],
   },
   {

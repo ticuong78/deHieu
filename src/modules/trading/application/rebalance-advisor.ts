@@ -199,6 +199,8 @@ export class RebalanceAdvisor {
     string,
     { readonly at: number; readonly unit: TradeUnit }[]
   >();
+  /** Lúc profile vào lệnh thật gần nhất (để cân bằng chủ động chỉ chạy lúc rảnh tay). */
+  private readonly _lastTrade = new Map<string, number>();
   /** Nghe mỗi lần lệnh hủy vì hết tiền (vd tự chuyển tiền). */
   private readonly _listeners: ((profileId: string) => void)[] = [];
   /** Lần báo gần nhất của mỗi profile: lúc nào, với kế hoạch nào (để không báo lặp). */
@@ -226,6 +228,7 @@ export class RebalanceAdvisor {
   async trade(t: TradeAttempt): Promise<void> {
     // mọi lệnh thật có số Cash (khớp, hủy…) đều ghi lại tiền một lệnh
     if (t.mode === 'live') {
+      this._lastTrade.set(t.profileId, this._now());
       const unit = readCash(t)?.unit;
       if (unit) this._remember(t.profileId, unit);
     }
@@ -331,6 +334,11 @@ export class RebalanceAdvisor {
       polymarket: Math.max(...list.map((x) => x.unit.polymarket)),
       minFraction: list.at(-1)!.unit.minFraction,
     };
+  }
+
+  /** Lần cuối profile vào lệnh thật (ms); null = chưa có từ lúc app chạy. */
+  lastTradeAt(profileId: string): number | null {
+    return this._lastTrade.get(profileId) ?? null;
   }
 
   private _fresh(profileId: string) {

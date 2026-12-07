@@ -106,6 +106,8 @@ const CONFIG_SKIPS: Readonly<Record<string, (c: TraderConfig) => unknown>> = {
   CAP_REACHED: (c) => [c.matchExposureCapUsd, c.risk.matchCapUsd],
   STALE_SIGNAL: (c) => c.risk.maxSignalAgeMs,
   SUSPICIOUS_MARGIN: (c) => c.risk.maxNetMargin,
+  // hạ ngưỡng lãi USD / tỉ lệ vào được → kèo bị lọc vào được
+  LOW_PROFIT: (c) => [c.risk.minProfitUsd, c.risk.minFillRatio, c.stakeTable],
   // hạ ngưỡng lãi/ngày (profile hoặc hạng) → kèo trận xa vào được
   LOW_DAILY_RETURN: (c) => [
     c.risk.minDailyMargin,
@@ -150,6 +152,8 @@ const BOOK_SKIPS = new Set([
   'NO_EDGE',
   'INSUFFICIENT_DEPTH',
   'BELOW_MIN_ORDER',
+  // sổ lệnh dày lên thì lãi USD / tỉ lệ vào được tăng
+  'LOW_PROFIT',
   // market tạm không nhận lệnh có thể mở lại
   'MARKET_CLOSED',
 ]);
@@ -1000,6 +1004,48 @@ export class TraderArbitrageTask implements Task<TraderArbitrageParams> {
           profit,
           netMargin: profit / totalCost,
         };
+      }
+      // Bộ lọc lệnh của profile (chỉ bot; người bấm On click tự quyết): lãi % đẹp nhưng sổ lệnh mỏng
+      // → lãi USD quá nhỏ / chỉ vào được một phần nhỏ tiền mục tiêu thì không vào, để dành vốn và suất
+      // của hạng cho lệnh khác.
+      if (!manual) {
+        const minProfit = cfg.risk.minProfitUsd;
+        const minFill = cfg.risk.minFillRatio;
+        const fill = pick.stake > 0 ? d.stake / pick.stake : 1;
+        const lowProfit = minProfit > 0 && d.profit + 1e-9 < minProfit;
+        const lowFill = minFill > 0 && fill + 1e-9 < minFill;
+        if (lowProfit || lowFill)
+          return emit(
+            'skipped',
+            `LOW_PROFIT: ${[
+              lowProfit
+                ? `lãi dự kiến ${d.profit.toFixed(2)}$ < tối thiểu ${minProfit}$`
+                : null,
+              lowFill
+                ? `vào được ${d.stake.toFixed(2)}$ / ${pick.stake}$ mục tiêu (${(fill * 100).toFixed(0)}%) < ${(minFill * 100).toFixed(0)}%`
+                : null,
+            ]
+              .filter(Boolean)
+              .join('; ')} (lãi ${(d.netMargin * 100).toFixed(2)}%)`,
+            {
+              tokenId,
+              stake: d.stake,
+              shares: d.shares,
+              profit: d.profit,
+              netMargin: d.netMargin,
+              detail: {
+                bestAsk,
+                depth,
+                sizing,
+                bookAt: ob.at,
+                filter: {
+                  minProfitUsd: minProfit,
+                  minFillRatio: minFill,
+                  fill,
+                },
+              },
+            },
+          );
       }
       decidedAt = Date.now();
       const filled: Result = {
