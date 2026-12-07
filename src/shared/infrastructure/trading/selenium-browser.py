@@ -24,6 +24,7 @@ def main():
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--external-display", action="store_true")
     parser.add_argument("--binary")
+    parser.add_argument("--proxy")  # vd http://127.0.0.1:3128 (Squid); trống = đi thẳng
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
         parser.error("Invalid CDP port")
@@ -92,7 +93,10 @@ def main():
                 browser_executable_path=args.binary,
                 host="127.0.0.1",
                 port=args.port or None,
-                browser_args=[
+                browser_args=([
+                    f"--proxy-server={args.proxy}",
+                    "--proxy-bypass-list=<-loopback>",
+                ] if args.proxy else []) + [
                     "--disable-save-password-bubble",
                     "--disable-features=PasswordManagerOnboarding,PasswordLeakDetection"
                     + (",Translate,MediaRouter,OptimizationHints,AutofillServerCommunication"

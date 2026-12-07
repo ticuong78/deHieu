@@ -11,6 +11,7 @@ import type { LiveTradingConfig } from '../../application/live-trading.js';
 import { accountResource, type AccountLock } from './account-lock.js';
 import { autoLogin, assertNoVerification } from './empire-auto-login.js';
 import { launchSeleniumContext } from './selenium-browser.js';
+import { browserProxyServer } from '../http/egress-proxy.js';
 import { selectUsdSession } from './empire-currency.js';
 import type {
   EmpireCredentials,
@@ -295,6 +296,7 @@ async function openProfile(
       port: options.port,
       signal: options.signal,
     });
+  const proxy = browserProxyServer();
   return chromium.launchPersistentContext(path, {
     headless:
       !options.login &&
@@ -302,6 +304,7 @@ async function openProfile(
       process.env.TRADING_BROWSER_HEADED !== '1',
     executablePath: process.env.TRADING_CHROMIUM_PATH || undefined,
     acceptDownloads: false,
+    ...(proxy ? { proxy: { server: proxy, bypass: '<-loopback>' } } : {}),
     args: [
       '--disable-save-password-bubble',
       '--disable-features=PasswordManagerOnboarding,PasswordLeakDetection',

@@ -1,7 +1,7 @@
 [Unit]
 Description=Arb Ops task-runner node (publisher: chạy task lấy odds, gửi về backend qua ws 127.0.0.1:3001)
-Wants=network-online.target
-After=network-online.target arb-backend.service
+Wants=network-online.target squid.service
+After=network-online.target arb-backend.service squid.service
 StartLimitIntervalSec=60
 StartLimitBurst=10
 
@@ -11,6 +11,15 @@ User=arbops
 Group=arbops
 WorkingDirectory=/opt/arb-ops
 Environment=NODE_ENV=production
+# Mọi request ra ngoài (fetch, WebSocket, http/https, axios, Chrome) đi qua Squid 127.0.0.1:3128.
+# Loopback (Dragonfly, ws nội bộ, CDP) đi thẳng. PostgreSQL (Supabase) là TCP, không qua proxy HTTP.
+Environment=NODE_USE_ENV_PROXY=1
+Environment=HTTP_PROXY=http://127.0.0.1:3128
+Environment=HTTPS_PROXY=http://127.0.0.1:3128
+Environment=NO_PROXY=localhost,127.0.0.1,::1
+Environment=http_proxy=http://127.0.0.1:3128
+Environment=https_proxy=http://127.0.0.1:3128
+Environment=no_proxy=localhost,127.0.0.1,::1
 Environment=PNPM_HOME=/home/arbops/.local/share/pnpm
 Environment=PATH=/home/arbops/.local/share/pnpm/bin:/usr/local/bin:/usr/bin:/bin
 # Đọc TASK_RUNNER_NODE_ID, TASK_RUNNER_APP_URL, TASK_WS_TOKEN từ /opt/arb-ops/.env

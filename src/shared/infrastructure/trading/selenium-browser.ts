@@ -1,6 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { chromium, type BrowserContext } from 'playwright';
+import { browserProxyServer } from '../http/egress-proxy.js';
 
 export interface SeleniumBrowserOptions {
   headless: boolean;
@@ -14,6 +15,7 @@ export async function launchSeleniumContext(
   options: SeleniumBrowserOptions,
 ): Promise<BrowserContext> {
   options.signal?.throwIfAborted();
+  const proxy = browserProxyServer();
   const child = spawn(
     process.env.TRADING_PYTHON_PATH || 'python',
     [
@@ -30,6 +32,7 @@ export async function launchSeleniumContext(
       ...(process.env.TRADING_CHROMIUM_PATH
         ? ['--binary', process.env.TRADING_CHROMIUM_PATH]
         : []),
+      ...(proxy ? ['--proxy', proxy] : []),
     ],
     {
       windowsHide: true,
