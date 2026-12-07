@@ -28,6 +28,7 @@ import type {
   TeamAlias,
 } from './types';
 import type { BackendResponse } from './backend';
+import { mockAnalytics } from './mock-analytics';
 import { mockTrading } from './mock-trading';
 
 /**
@@ -1096,6 +1097,8 @@ export async function mockRequest(
   const ok = (b: unknown, status = 200) => ({ status, body: b });
   const notFound = { status: 404, body: { message: 'Not Found' } };
   const seg = (prefix: string) => (path.startsWith(prefix) ? path.slice(prefix.length) : null);
+  const analytics = mockAnalytics(method, path, new URLSearchParams(search));
+  if (analytics) return analytics;
   const trading = mockTrading(method, path, search, body, () => tiers);
   if (trading) return trading;
 

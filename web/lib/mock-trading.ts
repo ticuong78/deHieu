@@ -1,5 +1,6 @@
 import 'server-only';
 import type { BackendResponse } from './backend';
+import { mockLiveTrades, mockRealized } from './mock-analytics';
 import type { SignalTier } from './types';
 import {
   DEFAULT_RISK,
@@ -160,7 +161,26 @@ export function mockTrading(method: string, path: string, search: string, body: 
   const reportId = /^accounts\/([^/]+)\/report$/.exec(p)?.[1];
   if (method === 'GET' && reportId) {
     const acc = accounts.find((a) => a.id === decodeURIComponent(reportId));
-    return acc ? ok(mockAccountReport(acc, (q.get('modes') ?? 'live').split(',') as ReportMode[])) : { status: 404, body: { message: 'Not Found' } };
+    if (!acc) return { status: 404, body: { message: 'Not Found' } };
+    const modes = (q.get('modes') ?? 'live').split(',') as ReportMode[];
+    const rep = mockAccountReport(acc, modes);
+    // lệnh thật mẫu của trang Phân tích: lãi/lỗ cả cặp đã có kết quả
+    if (acc.venue === 'polymarket' && modes.includes('live')) {
+      const live: ReportTrade[] = mockLiveTrades()
+        .filter((t) => t.status === 'filled' || t.status === 'partial')
+        .map((t) => {
+          const pnl = mockRealized(t);
+          const leg = { venue: 'polymarket' as const, pick: t.polymarket?.pick ?? '', amount: t.polymarket?.shares ?? 0, price: t.polymarket?.avgPrice ?? 0, cost: t.polymarket?.cost ?? 0, result: null, pnl: null };
+          return {
+            id: t.id, createdAt: t.createdAt, mode: 'live', status: t.status, profileId: t.profileId, room: t.room, market: t.market, teams: t.teams,
+            leg, other: { ...leg, venue: 'csgoempire' as const }, expected: t.profit, pairPnl: pnl,
+            settlement: pnl == null ? null : { winner: 'polymarket' as const, source: 'polymarket' as const, by: null, resolvedAt: Date.now(), polyPrice: 1 },
+            pairedWith: null,
+          };
+        });
+      rep.trades = [...live, ...rep.trades];
+    }
+    return ok(rep);
   }
   const checkId = /^accounts\/([^/]+)\/check$/.exec(p)?.[1];
   if (method === 'POST' && checkId) {
@@ -196,7 +216,8 @@ export function mockTrading(method: string, path: string, search: string, body: 
       return ok({ profileId: rc[1], active: !inactiveReason, inactiveReason, stakeTable, matchExposureCapUsd });
     }
     const filtered = () =>
-      trades
+      [...trades, ...mockLiveTrades()]
+        .sort((x, y) => y.createdAt - x.createdAt)
         .filter((t) => !q.get('profileId') || t.profileId === q.get('profileId'))
         .filter((t) => !q.get('status') || t.status === q.get('status'))
         .filter((t) => {
