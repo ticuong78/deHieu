@@ -1,0 +1,29 @@
+[Unit]
+Description=Arb Ops task-runner node (publisher: chạy task lấy odds, gửi về backend qua ws 127.0.0.1:3001)
+Wants=network-online.target
+After=network-online.target arb-backend.service
+StartLimitIntervalSec=60
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=arbops
+Group=arbops
+WorkingDirectory=/opt/arb-ops
+Environment=NODE_ENV=production
+Environment=PNPM_HOME=/home/arbops/.local/share/pnpm
+Environment=PATH=/home/arbops/.local/share/pnpm/bin:/usr/local/bin:/usr/bin:/bin
+# Đọc TASK_RUNNER_NODE_ID, TASK_RUNNER_APP_URL, TASK_WS_TOKEN từ /opt/arb-ops/.env
+ExecStartPre=/usr/bin/test -f /opt/arb-ops/dist/apps/task-runner/main.js
+ExecStart=/home/arbops/.local/share/pnpm/bin/pnpm run start:task-runner
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+KillMode=control-group
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
