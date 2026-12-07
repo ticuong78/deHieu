@@ -94,8 +94,22 @@ def main():
                 port=args.port or None,
                 browser_args=[
                     "--disable-save-password-bubble",
-                    "--disable-features=PasswordManagerOnboarding,PasswordLeakDetection",
-                ],
+                    "--disable-features=PasswordManagerOnboarding,PasswordLeakDetection"
+                    + (",Translate,MediaRouter,OptimizationHints,AutofillServerCommunication"
+                       if args.external_display else ""),
+                ]
+                # VPS (Xvfb :99, xem qua noVNC): tiết kiệm RAM — ít tiến trình renderer,
+                # không GPU, /tmp thay /dev/shm nhỏ, không extension / đồng bộ / tải nền.
+                + ([
+                    "--renderer-process-limit=2",
+                    "--disable-gpu",
+                    "--disable-dev-shm-usage",
+                    "--disable-extensions",
+                    "--disable-sync",
+                    "--disable-background-networking",
+                    "--no-first-run",
+                    "--window-size=1366,768",
+                ] if args.external_display else []),
             )
             remember_children()
             endpoint = urlsplit(driver.get_endpoint_url())
