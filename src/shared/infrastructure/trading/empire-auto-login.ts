@@ -6,7 +6,6 @@ import type {
   EmpireLoginDiagnostic,
 } from '../../application/empire-login.js';
 import { observeLoginNetwork } from './empire-login-network.js';
-import TwoCaptcha from "@2captcha/captcha-solver";
 
 const loginName = /^(log\s*in|sign\s*in|đăng nhập)$/i;
 const visiblePassword = 'input[type="password"]:visible';
@@ -84,15 +83,108 @@ export async function assertNoVerification(
 }
 
 // Log chạy trong Node (journalctl -u arb-backend), không phải console của Chrome.
-// Hàm này bị gọi lặp mỗi ~250ms khi chờ đăng nhập nên chỉ log khi thật sự gặp captcha.
+// Hàm này bị gọi lặp mỗi ~250ms khi chờ đăng nhập nên chỉ log khi thật sự gặp captcha,
+// và log "iframe bị ẩn" tối đa một lần cho mỗi trang.
 const frcLogger = new Logger('FriendlyCaptcha');
+const frcHiddenLogged = new WeakSet<Page>();
+
+const twoCaptchaApi = 'https://api.2captcha.com';
+
+interface TwoCaptchaResponse {
+  errorId?: number;
+  errorCode?: string;
+  errorDescription?: string;
+  taskId?: number;
+  status?: 'processing' | 'ready';
+  solution?: { token?: unknown };
+}
+
+async function twoCaptchaCall(
+  method: 'createTask' | 'getTaskResult',
+  body: Record<string, unknown>,
+): Promise<TwoCaptchaResponse> {
+  const response = await fetch(`${twoCaptchaApi}/${method}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!response.ok)
+    throw new Error(`2CAPTCHA_HTTP_${response.status} (${method})`);
+  const data = (await response.json()) as TwoCaptchaResponse;
+  if (data.errorId)
+    throw new Error(
+      `2CAPTCHA_${data.errorCode ?? 'ERROR'}: ${data.errorDescription ?? method}`,
+    );
+  return data;
+}
+
+// API createTask (không qua thư viện): thư viện @2captcha/captcha-solver dùng in.php cũ,
+// không có tham số `version`, mà widget của csgoempire là FriendlyCaptcha v2 (frcapi.com/api/v2).
+async function solveFriendlyCaptchaV2(
+  apiKey: string,
+  websiteURL: string,
+  websiteKey: string,
+): Promise<string> {
+  const { taskId } = await twoCaptchaCall('createTask', {
+    clientKey: apiKey,
+    task: {
+      type: 'FriendlyCaptchaTaskProxyless',
+      websiteURL,
+      websiteKey,
+      version: 'v2',
+    },
+  });
+  if (!taskId) throw new Error('2CAPTCHA_NO_TASK_ID');
+  frcLogger.log(`2Captcha nhận task ${taskId}, đang chờ kết quả...`);
+  const deadline = Date.now() + 180_000;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 5_000));
+    const result = await twoCaptchaCall('getTaskResult', {
+      clientKey: apiKey,
+      taskId,
+    });
+    if (result.status === 'ready') {
+      const token = result.solution?.token;
+      if (typeof token !== 'string' || !token)
+        throw new Error('2CAPTCHA_EMPTY_TOKEN');
+      return token;
+    }
+  }
+  throw new Error('2CAPTCHA_TIMEOUT');
+}
+
+// Chỉ để chẩn đoán: lỗi ở đây không được làm hỏng luồng đăng nhập.
+async function logHiddenFriendlyCaptcha(page: Page) {
+  try {
+    const frames = page.locator('iframe[src*="frcapi.com"]');
+    const count = await frames.count();
+    if (!count) return;
+    frcHiddenLogged.add(page);
+    const box = await frames.first().boundingBox();
+    frcLogger.warn(
+      `Có ${count} iframe frcapi.com trên trang nhưng không hiển thị nên chưa giải ` +
+        `(boundingBox=${box ? `${Math.round(box.width)}x${Math.round(box.height)}` : 'null'}, url=${page.url()})`,
+    );
+  } catch {
+    // bỏ qua
+  }
+}
 
 export async function handleFriendlyCaptchaChallenge(page: Page) {
   const challenge = await assertNoVerification(page);
-  if (!challenge) return;
+  if (!challenge) {
+    if (!frcHiddenLogged.has(page)) await logHiddenFriendlyCaptcha(page);
+    return;
+  }
+
+  const input = page.locator('input[name="frc_captcha_response"]').first();
+  const current = await input.inputValue({ timeout: 1_000 }).catch(() => null);
+  // Widget đặt sẵn ".UNACTIVATED"/".FETCHING"...; giá trị khác nghĩa là đã có token, không giải lại.
+  if (current && !current.startsWith('.')) return;
 
   frcLogger.log(
-    `Phát hiện FriendlyCaptcha (origin=${challenge.origin}, sitekey=${challenge.sitekey}). Đang gửi 2Captcha...`,
+    `Phát hiện FriendlyCaptcha v2 (origin=${challenge.origin}, sitekey=${challenge.sitekey}, ô hiện tại=${current ?? 'không đọc được'}). Đang gửi 2Captcha...`,
   );
 
   const apiKey = process.env.TWOCAPTCHA_API_KEY;
@@ -102,14 +194,13 @@ export async function handleFriendlyCaptchaChallenge(page: Page) {
   }
 
   const startedAt = Date.now();
-  const solver = new TwoCaptcha.Solver(apiKey);
   let token: string;
   try {
-    const res = await solver.friendlyCaptcha({
-      pageurl: challenge.origin,
-      sitekey: challenge.sitekey,
-    });
-    token = res.data;
+    token = await solveFriendlyCaptchaV2(
+      apiKey,
+      challenge.origin,
+      challenge.sitekey,
+    );
   } catch (error) {
     frcLogger.error(
       `2Captcha giải thất bại sau ${Date.now() - startedAt}ms: ${error instanceof Error ? error.message : String(error)}`,
@@ -120,7 +211,6 @@ export async function handleFriendlyCaptchaChallenge(page: Page) {
     `2Captcha giải xong sau ${Date.now() - startedAt}ms (token ${token.length} ký tự). Điền vào frc_captcha_response...`,
   );
 
-  const input = page.locator('input[name="frc_captcha_response"]').first();
   await input.evaluate((element: HTMLInputElement) => {
     element.type = 'text';
     Object.assign(element.style, { display: 'block' });
