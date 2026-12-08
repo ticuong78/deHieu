@@ -306,6 +306,7 @@ async function openProfile(
     acceptDownloads: false,
     ...(proxy ? { proxy: { server: proxy, bypass: '<-loopback>' } } : {}),
     args: [
+      '--auto-open-devtools-for-tabs',
       '--disable-save-password-bubble',
       '--disable-features=PasswordManagerOnboarding,PasswordLeakDetection',
       ...(options.login && options.port !== undefined
@@ -667,15 +668,15 @@ export class EmpireSessions {
               .map((candidate) => candidate.close()),
           );
           signal.throwIfAborted();
-          await page.route('**/*', async (route) => {
-            const url = new URL(route.request().url());
-            console.log(`[${browserProfile}] blocked request to ${url.toJSON()}`);
-            // if (url.hostname === 'global.frcapi.com') {
-            //   await route.abort('blockedbyclient');
-            //   return;
-            // }
-            await route.continue();
-          });
+          // await page.route('**/*', async (route) => {
+          //   const url = new URL(route.request().url());
+          //   console.log(`[${browserProfile}] blocked request to ${url.toJSON()}`);
+          //   // if (url.hostname === 'global.frcapi.com') {
+          //   //   await route.abort('blockedbyclient');
+          //   //   return;
+          //   // }
+          //   await route.continue();
+          // });
           // Ghi lại các API csgoempire mà CHÍNH trang gọi (đường dẫn + mã HTTP, không lưu nội dung),
           // và giữ phản hồi /api/v2/metadata (người dùng) của trang nếu có.
           const seen = observeSiteApi(page);

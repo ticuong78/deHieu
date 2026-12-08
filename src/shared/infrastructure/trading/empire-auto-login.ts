@@ -85,34 +85,50 @@ export async function assertNoVerification(
 export async function handleFriendlyCaptchaChallenge(
   page: Page,
 ) {
-  console.log('Checking for FriendlyCaptcha challenge...');
+  page.evaluate(() => {
+    console.log('Checking for FriendlyCaptcha challenge...');
+  });
 
   const result = await assertNoVerification(page);
 
-  console.log('🚀FriendlyCaptcha challenge result:', result);
+  page.evaluate(() => {
+    console.log('🚀FriendlyCaptcha challenge result:', result);
+  });
 
   if(!result) return;
 
-  console.log('🚀FriendlyCaptcha challenge detected. Solving...');
+  page.evaluate(() => {
+    console.log('🚀FriendlyCaptcha challenge detected. Solving...');
+  });
 
   if(!process.env.TWOCAPTCHA_API_KEY) {
     throw new Error('TWOCAPTCHA_API_KEY is not set in environment variables');
   }
 
-  console.log('Using 2Captcha API key:', process.env.TWOCAPTCHA_API_KEY);
+  page.evaluate(() => {
+    console.log('Using 2Captcha API key:', process.env.TWOCAPTCHA_API_KEY);
+  });
   
   const solver = new TwoCaptcha.Solver(process.env.TWOCAPTCHA_API_KEY);
+
+  page.evaluate(() => {
+    console.log('🚀Initializing 2Captcha solver...');
+  });
 
   const res = await solver.friendlyCaptcha({
     pageurl: result.origin,
     sitekey: result.sitekey
   });
 
-  console.log('🚀FriendlyCaptcha solved:', res.data);
+  page.evaluate(() => {
+    console.log('🚀FriendlyCaptcha solved:', res.data);
+  });
 
   const input = page.locator('input[name="frc_captcha_response"]').first();
 
-  console.log('🚀Filling FriendlyCaptcha response into input field...');
+  page.evaluate(() => {
+    console.log('🚀Filling FriendlyCaptcha response into input field...');
+  });
 
   await input.evaluate((element: HTMLInputElement) => {
     element.type = 'text';
@@ -122,7 +138,9 @@ export async function handleFriendlyCaptchaChallenge(
     });
   });
 
-  console.log('🚀Input field is now visible. Filling in the response...');
+  page.evaluate(() => {
+    console.log('🚀Input field is now visible. Filling in the response...');
+  });
 
   await input.fill(res.data);
 }
