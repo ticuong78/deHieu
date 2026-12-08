@@ -303,7 +303,9 @@ describe('FriendlyCaptcha ẩn (widget bị chặn, 2Captcha giải)', () => {
     const input = {
       count: vi.fn(() => Promise.resolve(1)),
       nth: () => ({ inputValue: () => Promise.resolve(state.value) }),
-      evaluateAll: vi.fn((_fn: unknown, token: string) => {
+      // Có token: ghi vào ô; không có: đọc giá trị ô (như widgetSolved).
+      evaluateAll: vi.fn((_fn: unknown, token?: string) => {
+        if (token === undefined) return Promise.resolve([state.value]);
         state.value = token;
         return Promise.resolve(1);
       }),
@@ -371,7 +373,19 @@ describe('FriendlyCaptcha ẩn (widget bị chặn, 2Captcha giải)', () => {
     warn.mockRestore();
   });
 
+  it('mặc định tắt 2Captcha: chỉ log, không gọi dịch vụ, không đụng vào ô', async () => {
+    vi.stubEnv('TWOCAPTCHA_FRC_ENABLED', '');
+    vi.stubEnv('TWOCAPTCHA_API_KEY', 'unit-key');
+    const fetchMock = stubTwoCaptcha();
+    const s = frcPage('.UNACTIVATED');
+    await handleFriendlyCaptchaChallenge(s.page, { solveHidden: true });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(s.input.evaluateAll).not.toHaveBeenCalled();
+    expect(s.state.value).toBe('.UNACTIVATED');
+  });
+
   it('không gọi 2Captcha cho captcha ẩn ở các vòng chờ thường', async () => {
+    vi.stubEnv('TWOCAPTCHA_FRC_ENABLED', 'true');
     const fetchMock = stubTwoCaptcha();
     const s = frcPage('.SOLVING');
     await handleFriendlyCaptchaChallenge(s.page);
@@ -381,6 +395,8 @@ describe('FriendlyCaptcha ẩn (widget bị chặn, 2Captcha giải)', () => {
 
   it('trước khi bấm Log In: giải v2 bằng sitekey trong iframe, điền token, widget ghi đè thì điền lại không trả tiền lần hai', async () => {
     vi.useFakeTimers();
+    vi.stubEnv('TWOCAPTCHA_FRC_ENABLED', 'true');
+    vi.stubEnv('TRADING_EMPIRE_BLOCK_FRCAPI', 'true');
     vi.stubEnv('TWOCAPTCHA_API_KEY', 'unit-key');
     const fetchMock = stubTwoCaptcha(
       { errorId: 0, taskId: 7 },
@@ -414,7 +430,9 @@ describe('FriendlyCaptcha ẩn (widget bị chặn, 2Captcha giải)', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it('2Captcha báo lỗi: ném lỗi rõ mã, không điền gì', async () => {
+  it('widget bị chặn, 2Captcha báo lỗi: ném lỗi rõ mã, không điền gì', async () => {
+    vi.stubEnv('TWOCAPTCHA_FRC_ENABLED', 'true');
+    vi.stubEnv('TRADING_EMPIRE_BLOCK_FRCAPI', 'true');
     vi.stubEnv('TWOCAPTCHA_API_KEY', 'unit-key');
     stubTwoCaptcha({
       errorId: 10,
@@ -428,7 +446,40 @@ describe('FriendlyCaptcha ẩn (widget bị chặn, 2Captcha giải)', () => {
     expect(s.input.evaluateAll).not.toHaveBeenCalled();
   });
 
+  it('widget không bị chặn, 2Captcha báo lỗi: không làm hỏng đăng nhập, để widget tự giải', async () => {
+    vi.stubEnv('TWOCAPTCHA_FRC_ENABLED', 'true');
+    vi.stubEnv('TWOCAPTCHA_API_KEY', 'unit-key');
+    stubTwoCaptcha({
+      errorId: 12,
+      errorCode: 'ERROR_CAPTCHA_UNSOLVABLE',
+      errorDescription: 'Workers could not solve the Captcha',
+    });
+    const s = frcPage('.SOLVING');
+    await expect(
+      handleFriendlyCaptchaChallenge(s.page, { solveHidden: true }),
+    ).resolves.toBeUndefined();
+    expect(s.state.value).toBe('.SOLVING');
+  });
+
+  it('widget không bị chặn tự giải xong trước: bỏ chờ 2Captcha, giữ token của widget', async () => {
+    vi.useFakeTimers();
+    vi.stubEnv('TWOCAPTCHA_FRC_ENABLED', 'true');
+    vi.stubEnv('TWOCAPTCHA_API_KEY', 'unit-key');
+    const fetchMock = stubTwoCaptcha({ errorId: 0, taskId: 9 });
+    const s = frcPage('.SOLVING');
+    const solving = handleFriendlyCaptchaChallenge(s.page, {
+      solveHidden: true,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    s.state.value = 'widget-own-token';
+    await vi.advanceTimersByTimeAsync(5_000);
+    await solving;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(s.state.value).toBe('widget-own-token');
+  });
+
   it('thiếu TWOCAPTCHA_API_KEY: ném lỗi trước khi gọi 2Captcha', async () => {
+    vi.stubEnv('TWOCAPTCHA_FRC_ENABLED', 'true');
     vi.stubEnv('TWOCAPTCHA_API_KEY', '');
     const fetchMock = stubTwoCaptcha();
     const s = frcPage('.UNACTIVATED');

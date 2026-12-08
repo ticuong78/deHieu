@@ -240,7 +240,16 @@ describe('csgoempire session refresh', () => {
     expect(mocks.selectUsd).not.toHaveBeenCalled();
   });
 
+  it('does not route requests unless frcapi blocking is on (widget runs normally)', async () => {
+    vi.stubEnv('TRADING_EMPIRE_BLOCK_FRCAPI', '');
+    const s = setup();
+    await s.sessions.get('widget-allowed');
+    expect(s.page.route).not.toHaveBeenCalled();
+    vi.unstubAllEnvs();
+  });
+
   it('aborts requests to global.frcapi.com and continues other hosts', async () => {
+    vi.stubEnv('TRADING_EMPIRE_BLOCK_FRCAPI', 'true');
     const s = setup();
     await s.sessions.get('blocked-host');
     const handler = s.page.route.mock.calls[0]?.[1];
@@ -265,6 +274,7 @@ describe('csgoempire session refresh', () => {
     await handler(makeRoute('https://csgoempire.com/match-betting'));
     expect(abort).not.toHaveBeenCalled();
     expect(continueRoute).toHaveBeenCalledOnce();
+    vi.unstubAllEnvs();
   });
 
   it('still rejects a non-USD token after the currency switch', async () => {

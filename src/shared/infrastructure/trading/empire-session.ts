@@ -9,7 +9,11 @@ import {
 } from 'playwright';
 import type { LiveTradingConfig } from '../../application/live-trading.js';
 import { accountResource, type AccountLock } from './account-lock.js';
-import { autoLogin, assertNoVerification } from './empire-auto-login.js';
+import {
+  autoLogin,
+  assertNoVerification,
+  frcapiBlocked,
+} from './empire-auto-login.js';
 import { launchSeleniumContext } from './selenium-browser.js';
 import { browserProxyServer } from '../http/egress-proxy.js';
 import { selectUsdSession } from './empire-currency.js';
@@ -668,16 +672,21 @@ export class EmpireSessions {
               .map((candidate) => candidate.close()),
           );
           signal.throwIfAborted();
-          // Chặn widget FriendlyCaptcha (*.frcapi.com): theo 2Captcha, token họ giải chỉ dùng được
-          // khi widget không chạy trên trang. empire-auto-login lấy sitekey từ thẻ iframe và tự điền token.
-          await page.route('**/*', async (route) => {
-            const { hostname } = new URL(route.request().url());
-            if (hostname === 'frcapi.com' || hostname.endsWith('.frcapi.com')) {
-              await route.abort('blockedbyclient');
-              return;
-            }
-            await route.continue();
-          });
+          // Chỉ khi TRADING_EMPIRE_BLOCK_FRCAPI=true: chặn widget FriendlyCaptcha (*.frcapi.com),
+          // vì theo 2Captcha token họ giải chỉ dùng được khi widget không chạy.
+          // Mặc định để widget tự giải trong Chrome (song song với 2Captcha nếu bật).
+          if (frcapiBlocked())
+            await page.route('**/*', async (route) => {
+              const { hostname } = new URL(route.request().url());
+              if (
+                hostname === 'frcapi.com' ||
+                hostname.endsWith('.frcapi.com')
+              ) {
+                await route.abort('blockedbyclient');
+                return;
+              }
+              await route.continue();
+            });
           // Ghi lại các API csgoempire mà CHÍNH trang gọi (đường dẫn + mã HTTP, không lưu nội dung),
           // và giữ phản hồi /api/v2/metadata (người dùng) của trang nếu có.
           const seen = observeSiteApi(page);

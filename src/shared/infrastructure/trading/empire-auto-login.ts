@@ -147,12 +147,14 @@ function sleep(ms: number, signal?: AbortSignal) {
   });
 }
 
+// Trả undefined nếu `widgetSolved()` báo widget trong trang đã tự có token trước 2Captcha.
 async function solveFriendlyCaptchaV2(
   apiKey: string,
   websiteURL: string,
   websiteKey: string,
   signal?: AbortSignal,
-): Promise<string> {
+  widgetSolved?: () => Promise<boolean>,
+): Promise<string | undefined> {
   const { taskId } = await twoCaptchaCall('createTask', {
     clientKey: apiKey,
     task: {
@@ -172,6 +174,12 @@ async function solveFriendlyCaptchaV2(
   let lastProgressLog = startedAt;
   while (Date.now() < deadline) {
     await sleep(TWOCAPTCHA_POLL_MS, signal);
+    if (await widgetSolved?.().catch(() => false)) {
+      frcLogger.log(
+        `Widget tự giải xong sau ${Math.round((Date.now() - startedAt) / 1000)}s, bỏ chờ 2Captcha task ${taskId}`,
+      );
+      return undefined;
+    }
     const result = await twoCaptchaCall('getTaskResult', {
       clientKey: apiKey,
       taskId,
@@ -190,6 +198,24 @@ async function solveFriendlyCaptchaV2(
     }
   }
   throw new Error(`2CAPTCHA_TIMEOUT: task ${taskId}`);
+}
+
+/**
+ * Bật giải FriendlyCaptcha bằng 2Captcha (mặc định TẮT): TWOCAPTCHA_FRC_ENABLED=true.
+ * Ngày 2026-12-08 2Captcha trả ERROR_CAPTCHA_UNSOLVABLE cho mọi task v2 của csgoempire
+ * (sitekey FCMNIML61BALKG6F) khi widget bị chặn.
+ */
+export function twoCaptchaFrcEnabled(env: NodeJS.ProcessEnv = process.env) {
+  return env.TWOCAPTCHA_FRC_ENABLED === 'true';
+}
+
+/**
+ * Chặn widget FriendlyCaptcha (*.frcapi.com) trong Chrome (mặc định KHÔNG chặn):
+ * TRADING_EMPIRE_BLOCK_FRCAPI=true. 2Captcha khuyên chặn để token của họ dùng được;
+ * không chặn thì widget tự giải song song với 2Captcha, bên nào xong trước dùng bên đó.
+ */
+export function frcapiBlocked(env: NodeJS.ProcessEnv = process.env) {
+  return env.TRADING_EMPIRE_BLOCK_FRCAPI === 'true';
 }
 
 const frcInputSelector = 'input[name="frc_captcha_response"]';
@@ -370,6 +396,8 @@ export async function handleFriendlyCaptchaChallenge(
   const visible = await assertNoVerification(page);
   const state = await inspectFriendlyCaptcha(page);
   if (!visible && !state) return;
+  // 2Captcha tắt: chỉ log trạng thái widget (ở trên), không gọi dịch vụ, để widget tự xử lý.
+  if (!twoCaptchaFrcEnabled()) return;
 
   // Giá trị không bắt đầu bằng "." là token (của widget hoặc của mình): không làm gì thêm.
   const values = state?.values ?? [];
@@ -399,20 +427,42 @@ export async function handleFriendlyCaptchaChallenge(
   }
 
   const startedAt = Date.now();
-  let token: string;
+  const blocked = frcapiBlocked();
+  // Widget không bị chặn thì vẫn tự giải trong lúc chờ 2Captcha: xong trước thì dùng token của nó.
+  const widgetSolved = blocked
+    ? undefined
+    : async () => {
+        const now = await page
+          .locator(frcInputSelector)
+          .evaluateAll((elements) =>
+            elements.map((element) => (element as HTMLInputElement).value),
+          );
+        return now.some((v) => v && !v.startsWith('.'));
+      };
+  let token: string | undefined;
   try {
     token = await solveFriendlyCaptchaV2(
       apiKey,
       challenge.origin,
       challenge.sitekey,
       signal,
+      widgetSolved,
     );
   } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    if (signal?.aborted || blocked) {
+      frcLogger.error(
+        `2Captcha giải thất bại sau ${Date.now() - startedAt}ms: ${reason}`,
+      );
+      throw error;
+    }
+    // Widget vẫn chạy: lỗi 2Captcha không làm hỏng đăng nhập, để widget tiếp tục tự giải.
     frcLogger.error(
-      `2Captcha giải thất bại sau ${Date.now() - startedAt}ms: ${error instanceof Error ? error.message : String(error)}`,
+      `2Captcha giải thất bại sau ${Date.now() - startedAt}ms: ${reason}. Tiếp tục chờ widget tự giải`,
     );
-    throw error;
+    return;
   }
+  if (!token) return;
   frcTokens.set(page, token);
   const filled = await fillFriendlyCaptchaToken(page, token);
   frcLogger.log(
