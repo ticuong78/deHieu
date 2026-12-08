@@ -154,6 +154,7 @@ async function solveFriendlyCaptchaV2(
   websiteKey: string,
   signal?: AbortSignal,
   widgetSolved?: () => Promise<boolean>,
+  deadlineAt = Date.now() + TWOCAPTCHA_SOLVE_TIMEOUT_MS,
 ): Promise<string | undefined> {
   const { taskId } = await twoCaptchaCall('createTask', {
     clientKey: apiKey,
@@ -166,11 +167,14 @@ async function solveFriendlyCaptchaV2(
   });
   if (!taskId) throw new Error('2CAPTCHA_NO_TASK_ID');
   signal?.throwIfAborted();
-  frcLogger.log(
-    `2Captcha nhận task ${taskId}, chờ kết quả tối đa ${TWOCAPTCHA_SOLVE_TIMEOUT_MS / 60_000} phút...`,
-  );
   const startedAt = Date.now();
-  const deadline = startedAt + TWOCAPTCHA_SOLVE_TIMEOUT_MS;
+  const deadline = Math.min(
+    deadlineAt,
+    startedAt + TWOCAPTCHA_SOLVE_TIMEOUT_MS,
+  );
+  frcLogger.log(
+    `2Captcha nhận task ${taskId}, chờ kết quả tối đa ${Math.round((deadline - startedAt) / 1000)}s...`,
+  );
   let lastProgressLog = startedAt;
   while (Date.now() < deadline) {
     await sleep(TWOCAPTCHA_POLL_MS, signal);
@@ -198,6 +202,65 @@ async function solveFriendlyCaptchaV2(
     }
   }
   throw new Error(`2CAPTCHA_TIMEOUT: task ${taskId}`);
+}
+
+// 2Captcha v2 của csgoempire hay trả UNSOLVABLE sau ~165s (khoảng 1/8 task thành công),
+// nên tạo task mới tới khi có token, hết lượt hoặc hết tổng thời gian.
+const TWOCAPTCHA_MIN_ATTEMPT_MS = 60_000;
+
+function positiveIntEnv(value: string | undefined, fallback: number) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+}
+
+export function twoCaptchaRetryConfig(env: NodeJS.ProcessEnv = process.env) {
+  return {
+    maxAttempts: positiveIntEnv(env.TWOCAPTCHA_FRC_MAX_ATTEMPTS, 6),
+    budgetMs: positiveIntEnv(env.TWOCAPTCHA_FRC_BUDGET_MS, 15 * 60_000),
+  };
+}
+
+function retryableTwoCaptchaError(error: unknown) {
+  return (
+    error instanceof Error &&
+    error.message.startsWith('2CAPTCHA_ERROR_CAPTCHA_UNSOLVABLE')
+  );
+}
+
+async function solveFriendlyCaptchaV2WithRetry(
+  apiKey: string,
+  websiteURL: string,
+  websiteKey: string,
+  signal?: AbortSignal,
+  widgetSolved?: () => Promise<boolean>,
+): Promise<string | undefined> {
+  const { maxAttempts, budgetMs } = twoCaptchaRetryConfig();
+  const budgetEnd = Date.now() + budgetMs;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await solveFriendlyCaptchaV2(
+        apiKey,
+        websiteURL,
+        websiteKey,
+        signal,
+        widgetSolved,
+        budgetEnd,
+      );
+    } catch (error) {
+      const remaining = budgetEnd - Date.now();
+      if (
+        signal?.aborted ||
+        !retryableTwoCaptchaError(error) ||
+        attempt >= maxAttempts ||
+        remaining < TWOCAPTCHA_MIN_ATTEMPT_MS
+      )
+        throw error;
+      if (await widgetSolved?.().catch(() => false)) return undefined;
+      frcLogger.warn(
+        `2Captcha lần ${attempt}/${maxAttempts} không giải được, tạo task mới (còn ${Math.round(remaining / 1000)}s)`,
+      );
+    }
+  }
 }
 
 /**
@@ -461,7 +524,7 @@ export async function handleFriendlyCaptchaChallenge(
       };
   let token: string | undefined;
   try {
-    token = await solveFriendlyCaptchaV2(
+    token = await solveFriendlyCaptchaV2WithRetry(
       apiKey,
       challenge.origin,
       challenge.sitekey,

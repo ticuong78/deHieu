@@ -447,9 +447,62 @@ describe('FriendlyCaptcha ẩn (widget bị chặn, 2Captcha giải)', () => {
     expect(s.input.evaluateAll).not.toHaveBeenCalled();
   });
 
+  it('2Captcha UNSOLVABLE: tạo task mới, lần sau có token thì điền', async () => {
+    vi.useFakeTimers();
+    vi.stubEnv('TWOCAPTCHA_FRC_ENABLED', 'true');
+    vi.stubEnv('TRADING_EMPIRE_BLOCK_FRCAPI', 'true');
+    vi.stubEnv('TWOCAPTCHA_API_KEY', 'unit-key');
+    const warn = vi
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => {});
+    const fetchMock = stubTwoCaptcha(
+      { errorId: 0, taskId: 1 },
+      {
+        errorId: 12,
+        errorCode: 'ERROR_CAPTCHA_UNSOLVABLE',
+        errorDescription: 'Workers could not solve the Captcha',
+      },
+      { errorId: 0, taskId: 2 },
+      { errorId: 0, status: 'ready', solution: { token: 'frc-token-2' } },
+    );
+    const s = frcPage('.UNCONNECTED');
+    const solving = handleFriendlyCaptchaChallenge(s.page, {
+      solveHidden: true,
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await solving;
+    const urls = fetchMock.mock.calls.map(([url]) => url);
+    expect(urls.filter((u) => u.endsWith('/createTask'))).toHaveLength(2);
+    expect(s.state.value).toBe('frc-token-2');
+    expect(warn.mock.calls.map(([m]) => String(m)).join()).toContain(
+      'lần 1/6 không giải được',
+    );
+    warn.mockRestore();
+  });
+
+  it('2Captcha UNSOLVABLE mãi: dừng ở TWOCAPTCHA_FRC_MAX_ATTEMPTS và ném lỗi', async () => {
+    vi.stubEnv('TWOCAPTCHA_FRC_ENABLED', 'true');
+    vi.stubEnv('TRADING_EMPIRE_BLOCK_FRCAPI', 'true');
+    vi.stubEnv('TWOCAPTCHA_API_KEY', 'unit-key');
+    vi.stubEnv('TWOCAPTCHA_FRC_MAX_ATTEMPTS', '2');
+    const unsolvable = {
+      errorId: 12,
+      errorCode: 'ERROR_CAPTCHA_UNSOLVABLE',
+      errorDescription: 'Workers could not solve the Captcha',
+    };
+    const fetchMock = stubTwoCaptcha(unsolvable, unsolvable, unsolvable);
+    const s = frcPage('.UNACTIVATED');
+    await expect(
+      handleFriendlyCaptchaChallenge(s.page, { solveHidden: true }),
+    ).rejects.toThrow('2CAPTCHA_ERROR_CAPTCHA_UNSOLVABLE');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(s.input.evaluateAll).not.toHaveBeenCalled();
+  });
+
   it('widget không bị chặn, 2Captcha báo lỗi: không làm hỏng đăng nhập, để widget tự giải', async () => {
     vi.stubEnv('TWOCAPTCHA_FRC_ENABLED', 'true');
     vi.stubEnv('TWOCAPTCHA_API_KEY', 'unit-key');
+    vi.stubEnv('TWOCAPTCHA_FRC_MAX_ATTEMPTS', '1');
     stubTwoCaptcha({
       errorId: 12,
       errorCode: 'ERROR_CAPTCHA_UNSOLVABLE',
