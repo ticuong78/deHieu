@@ -180,7 +180,7 @@ export async function autoLogin(
             throw new Error(`CSGOEMPIRE_LOGIN_TYPING_FAILED: ${field}`);
           }
         }
-        await assertNoVerification(page);
+        await handleFriendlyCaptchaChallenge(page);
         network.assertHealthy();
         options.signal.throwIfAborted();
         if (new URL(page.url()).origin !== 'https://csgoempire.com')
@@ -211,7 +211,8 @@ export async function autoLogin(
             break; // không đọc được trạng thái: để click tự báo lỗi
           }
           if (enabled) break;
-          await assertNoVerification(page);
+          await handleFriendlyCaptchaChallenge
+(page);
           if (Date.now() >= enabledBy)
             throw new Error('CSGOEMPIRE_LOGIN_SUBMIT_DISABLED');
           await page.waitForTimeout(250);
@@ -226,7 +227,8 @@ export async function autoLogin(
           if (page.isClosed()) throw new Error('CSGOEMPIRE_BROWSER_CLOSED');
           if (new URL(page.url()).origin !== 'https://csgoempire.com')
             throw new Error('CSGOEMPIRE_LOGIN_ORIGIN_INVALID');
-          await assertNoVerification(page);
+          await handleFriendlyCaptchaChallenge
+(page);
           network.assertHealthy();
           if (
             !(await password.isVisible()) &&
