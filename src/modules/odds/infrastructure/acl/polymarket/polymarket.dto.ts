@@ -3,6 +3,8 @@ import { z } from 'zod';
 /**
  * Dạng dữ liệu đã được @polymarket/client chuẩn hóa (camelCase, nhóm theo state/prices/sports...).
  * SDK đổi định dạng → chỉ sửa file này + translator.
+ * Task runner chỉ gửi các trường liệt kê ở đây (polymarket-event.projection.ts): đọc thêm trường
+ * nào của Event/Market thì thêm vào projection, nếu không trường đó sẽ luôn vắng.
  */
 const decimal = z
   .union([z.string(), z.number()])

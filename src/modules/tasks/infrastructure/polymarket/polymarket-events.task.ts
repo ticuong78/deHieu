@@ -5,6 +5,8 @@ import {
 } from './polymarket-environment.js';
 import type { Task, TaskContext } from '../../application/task.js';
 import { sleep } from '../shared/abortable.js';
+import { slimPolymarketEvent } from '../../../odds/infrastructure/acl/polymarket/polymarket-event.projection.js';
+import { chunkEvents } from './event-chunks.js';
 
 export interface PolymarketEventsParams {
   /** Tag của gamma, vd [100639] (esports). */
@@ -24,9 +26,11 @@ export interface PolymarketEventsParams {
 /**
  * Lấy danh sách trận + market (outcomes, tokenId, giá...) bằng @polymarket/client.
  * Mỗi vòng quét:
- *   emit({ cycle }, 'cycle-start') → mỗi trang emit(Event[], 'events') → emit({ cycle, pages }, 'cycle-complete')
- * 'cycle-complete' chỉ phát khi quét HẾT danh sách không lỗi, để ACL biết market nào đã biến mất.
- * Không lọc, không ánh xạ.
+ *   emit({ cycle }, 'cycle-start') → mỗi lô emit(Event[], 'events') → emit({ cycle, pages }, 'cycle-complete')
+ * 'cycle-complete' chỉ phát khi quét HẾT danh sách không lỗi, để ACL biết market nào đã biến mất
+ * (`pages` = số lô đã emit).
+ * Event được rút gọn còn các trường ACL đọc (slimPolymarketEvent) và cắt lô theo dung lượng
+ * (chunkEvents) để không frame nào vượt giới hạn WebSocket. Không ánh xạ.
  */
 export class PolymarketEventsTask implements Task<PolymarketEventsParams> {
   async run(ctx: TaskContext<PolymarketEventsParams>): Promise<void> {
@@ -49,8 +53,12 @@ export class PolymarketEventsTask implements Task<PolymarketEventsParams> {
         });
         for await (const page of pages) {
           if (ctx.signal.aborted) return;
-          ctx.emit(page.items, 'events');
-          pageCount++;
+          // trang gốc có thể ~70 MB (hàng trăm market/event) → rút gọn rồi cắt theo dung lượng
+          const slim = page.items.map(slimPolymarketEvent);
+          for (const chunk of chunkEvents(slim)) {
+            ctx.emit(chunk, 'events');
+            pageCount++;
+          }
         }
         ctx.emit({ cycle, pages: pageCount }, 'cycle-complete');
       } catch (e: unknown) {
