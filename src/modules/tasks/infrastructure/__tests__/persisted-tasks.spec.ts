@@ -194,3 +194,58 @@ describe('TaskSupervisor: dừng task đang chờ khởi động lại', () => {
     }
   });
 });
+
+describe('TaskSupervisor: heartbeat', () => {
+  it('sau một lần HEARTBEAT_TIMEOUT, task trả lời heartbeat bình thường thì chạy tiếp, không bị giết mãi', async () => {
+    vi.useFakeTimers();
+    try {
+      let answer = true;
+      let launches = 0;
+      const launcher = {
+        supports: () => true,
+        launch: () => {
+          launches++;
+          let onMsg: (m: unknown) => void = () => undefined;
+          return Promise.resolve({
+            send: (m: { type: string }) => {
+              if (m.type === 'init')
+                queueMicrotask(() => onMsg({ type: 'ready' }));
+              if (m.type === 'start')
+                queueMicrotask(() => onMsg({ type: 'started' }));
+              if (m.type === 'heartbeat' && answer)
+                queueMicrotask(() =>
+                  onMsg({ type: 'heartbeat', at: Date.now() }),
+                );
+            },
+            onMessage: (l: (m: unknown) => void) => {
+              onMsg = l;
+            },
+            onExit: () => undefined,
+            terminate: () => Promise.resolve(),
+          });
+        },
+      } as unknown as TaskLauncher;
+      const sup = new TaskSupervisor(
+        [launcher],
+        new InMemoryTaskRegistry(),
+        new NoopTaskAlertNotifier(),
+      );
+      await sup.start(spec('hb'));
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(launches).toBe(1);
+
+      // task treo (vd CPU quá tải) đủ lâu để quá hạn heartbeat → khởi động lại một lần
+      answer = false;
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(launches).toBe(2);
+
+      // task mới trả lời heartbeat bình thường → không bị giết lại
+      answer = true;
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(launches).toBe(2);
+      expect((await sup.get('hb'))?.state).toBe('RUNNING');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

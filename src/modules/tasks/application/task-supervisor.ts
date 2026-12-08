@@ -275,7 +275,12 @@ export class TaskSupervisor {
         }
         return;
       case 'started':
-        await this._transition(taskId, 'RUNNING');
+        // Lần chạy mới tính heartbeat từ lúc RUNNING: giữ mốc của lần chạy trước thì nhịp kiểm
+        // tra đầu tiên (gửi heartbeat rồi so ngay, chưa kịp nhận trả lời) thấy quá hạn → giết lại
+        // task mãi mãi sau một lần HEARTBEAT_TIMEOUT.
+        await this._transition(taskId, 'RUNNING', {
+          lastHeartbeatAt: Date.now(),
+        });
         return;
       case 'stopped':
         live.onStopped?.();
