@@ -670,6 +670,7 @@ export class EmpireSessions {
           await page.route('**/*', async (route) => {
             const url = new URL(route.request().url());
             if (url.hostname === 'global.frcapi.com') {
+              console.log(`[${browserProfile}] blocked request to ${url.toJSON()}`);
               await route.abort('blockedbyclient');
               return;
             }
