@@ -1,5 +1,5 @@
 /**
- * Proxy ra ngoài (Squid trên VPS, xem deploy/squid). Node tự đi qua proxy khi chạy với
+ * Proxy ra ngoài tùy chọn. Node dùng proxy môi trường khi chạy với
  * NODE_USE_ENV_PROXY=1 + HTTPS_PROXY/HTTP_PROXY/NO_PROXY (fetch, WebSocket toàn cục, http/https).
  * Chrome không đọc các biến này một cách tin cậy nên phải truyền --proxy-server tường minh.
  */

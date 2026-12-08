@@ -318,22 +318,33 @@ ssh -N -L 6081:127.0.0.1:6080 root@dehieu-api.duckdns.org
 Mở `http://127.0.0.1:6081/vnc.html?autoconnect=1&resize=scale` và nhập mật khẩu VNC đã tạo.
 Không gửi file `/run/arb-xvfb/Xauthority`, `/home/arbops/.vnc/passwd`, cookie hoặc JWT vào log/chat.
 
-### 6.2. Squid: mọi request ra ngoài đi qua proxy
+### 6.2. Kết nối ra ngoài trực tiếp
 
-Backend, task-runner và Chrome (Playwright/SeleniumBase) gửi mọi HTTP(S)/WSS ra internet qua Squid
-`127.0.0.1:3128` (chỉ nghe loopback, không cache, không thêm `Via`/`X-Forwarded-For`, chỉ cổng 80/443,
-chặn đích nội bộ). Unit systemd đặt `NODE_USE_ENV_PROXY=1` + `HTTP(S)_PROXY`/`NO_PROXY`; Chrome nhận
-`--proxy-server` từ cùng biến (ghi đè bằng `TRADING_BROWSER_PROXY`, hoặc `TRADING_BROWSER_PROXY=direct` để tắt).
-Loopback (Dragonfly, ws nội bộ, CDP) và PostgreSQL tới Supabase (TCP 5432) đi thẳng.
+Các unit systemd không cấu hình forward proxy và không phụ thuộc Squid.
+Backend, task-runner và Chrome kết nối trực tiếp khi không có biến proxy riêng trong môi trường.
 
-```bash
-sudo apt install -y squid
-sudo install -m 644 /opt/arb-ops/deploy/squid/squid.conf /etc/squid/squid.conf
-sudo squid -k parse && sudo systemctl enable --now squid && sudo systemctl restart squid
-sudo tail -f /var/log/squid/access.log   # mỗi dòng TCP_TUNNEL/200 CONNECT host:443 là một kết nối ra ngoài
-```
+Nếu VPS đã cài Squid theo hướng dẫn cũ:
 
-Squid cùng máy không đổi IP đi ra; nó gom và kiểm soát egress. Muốn IP khác, thêm `cache_peer` tới proxy ngoài.
+1. Gỡ các biến trỏ tới Squid khỏi `/opt/arb-ops/.env`, cấu hình môi trường systemd và các
+   drop-in của hai service nếu đã thêm thủ công: `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`,
+   `https_proxy`, `ALL_PROXY`, `all_proxy`, `TRADING_BROWSER_PROXY`. Gỡ cả
+   `NODE_USE_ENV_PROXY`, `NO_PROXY`, `no_proxy` nếu chỉ thêm để dùng Squid.
+2. Cài lại unit từ bản code mới, nạp lại systemd và khởi động lại các service đang sử dụng:
+
+   ```bash
+   sudo install -m 644 /opt/arb-ops/deploy/systemd/arb-backend.service /etc/systemd/system/arb-backend.service
+   sudo install -m 644 /opt/arb-ops/deploy/systemd/arb-task-runner.service /etc/systemd/system/arb-task-runner.service
+   sudo systemctl daemon-reload
+   sudo systemctl restart arb-backend
+   # Chỉ chạy nếu VPS có sử dụng task-runner riêng:
+   sudo systemctl restart arb-task-runner
+   ```
+
+3. Kiểm tra các service vừa khởi động và kết nối ra ngoài. Nếu Squid chỉ phục vụ dự án này,
+   dừng và tắt tự khởi động bằng `sudo systemctl disable --now squid`.
+   Có thể gỡ gói sau đó bằng `sudo apt remove squid`.
+
+Nginx/Caddy ở phần tiếp theo tiếp tục cung cấp HTTPS/WSS cho các kết nối vào backend.
 
 ## 7. HTTPS/WSS: chọn một proxy
 

@@ -542,7 +542,6 @@ export class EmpireSessions {
         : 'CSGOEMPIRE_SESSION_REFRESH_FAILED';
     const prev = this.failures.get(browserProfile);
     const count = (prev?.revision === revision ? prev.count : 0) + 1;
-    // cần người thật (CAPTCHA / xác minh): thử lại vô ích → bỏ cuộc ngay
     const hopeless = code === 'CSGOEMPIRE_VERIFICATION_REQUIRED';
     const gaveUp = hopeless || count > SESSION_RETRY_DELAYS_MS.length;
     this.failures.set(browserProfile, {
@@ -668,6 +667,14 @@ export class EmpireSessions {
               .map((candidate) => candidate.close()),
           );
           signal.throwIfAborted();
+          await page.route('**/*', async (route) => {
+            const url = new URL(route.request().url());
+            if (url.hostname === 'global.frcapi.com') {
+              await route.abort('blockedbyclient');
+              return;
+            }
+            await route.continue();
+          });
           // Ghi lại các API csgoempire mà CHÍNH trang gọi (đường dẫn + mã HTTP, không lưu nội dung),
           // và giữ phản hồi /api/v2/metadata (người dùng) của trang nếu có.
           const seen = observeSiteApi(page);

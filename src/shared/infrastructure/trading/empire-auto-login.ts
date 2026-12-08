@@ -1,17 +1,62 @@
-import type { Page } from 'playwright';
+import type { Locator, Page } from 'playwright';
 import type {
   EmpireCredentials,
   EmpireLoginStage,
   EmpireLoginDiagnostic,
 } from '../../application/empire-login.js';
 import { observeLoginNetwork } from './empire-login-network.js';
+import TwoCaptcha from "@2captcha/captcha-solver";
 
 const loginName = /^(log\s*in|sign\s*in|đăng nhập)$/i;
 const visiblePassword = 'input[type="password"]:visible';
 const visibleUsername =
   'input[autocomplete="username"]:visible, input[autocomplete="email"]:visible, input[name="username"]:visible, input[name="email"]:visible, input[name="login"]:visible, input[type="email"]:visible';
 
-export async function assertNoVerification(page: Page) {
+export interface FriendlyCaptchaChallenge {
+  type: 'frc';
+  locator: Locator;
+  origin: string;
+  sitekey: string;
+}
+
+export async function extractFriendlyCaptchaChallenge(
+  locator: Locator,
+): Promise<FriendlyCaptchaChallenge> {
+  const src = await locator.getAttribute('src');
+  if (!src)
+    throw new Error('CSGOEMPIRE_FRC_METADATA_INVALID');
+
+  let challengeUrl: URL;
+  try {
+    challengeUrl = new URL(src);
+  } catch {
+    throw new Error('CSGOEMPIRE_FRC_METADATA_INVALID');
+  }
+
+  const configuredOrigin = challengeUrl.searchParams.get('origin');
+  let origin: string | null = null;
+  if (configuredOrigin) {
+    try {
+      origin = new URL(configuredOrigin).origin;
+    } catch {
+      origin = null;
+    }
+  }
+  origin ??= challengeUrl.origin;
+
+  const sitekey = challengeUrl.searchParams.get('sitekey');
+  if (!sitekey)
+    throw new Error('CSGOEMPIRE_FRC_METADATA_INVALID');
+
+  return { type: 'frc', locator, origin, sitekey };
+}
+
+export async function assertNoVerification(
+  page: Page,
+): Promise<FriendlyCaptchaChallenge | undefined> {
+  const frc = page.locator('iframe[src*="frcapi.com"]').first();
+  if (await frc.isVisible())
+    return extractFriendlyCaptchaChallenge(frc);
   if (
     await page
       .getByRole('alert')
@@ -37,7 +82,39 @@ export async function assertNoVerification(page: Page) {
     throw new Error('CSGOEMPIRE_VERIFICATION_REQUIRED');
 }
 
-/** Ordinary UI typing. No fingerprint changes, CAPTCHA solving, or repeated login attempts. */
+export async function handleFriendlyCaptchaChallenge(
+  page: Page,
+) {
+  const result = await assertNoVerification(page);
+
+  if(!result) return;
+
+  if(!process.env.TWOCAPTCHA_API_KEY) {
+    throw new Error('TWOCAPTCHA_API_KEY is not set in environment variables');
+  }
+
+  const solver = new TwoCaptcha.Solver(process.env.TWOCAPTCHA_API_KEY);
+
+  const res = await solver.friendlyCaptcha({
+    pageurl: result.origin,
+    sitekey: result.sitekey
+  });
+
+  console.log('FriendlyCaptcha solved:', res.data);
+
+  const input = page.locator('input[name="frc_captcha_response"]').first();
+
+  await input.evaluate((element: HTMLInputElement) => {
+    element.type = 'text';
+
+    Object.assign(element.style, {
+      display: 'block',
+    });
+  });
+
+  await input.fill(res.data);
+}
+
 export async function autoLogin(
   page: Page,
   credentials: EmpireCredentials,
@@ -57,7 +134,7 @@ export async function autoLogin(
     if (page.isClosed()) throw new Error('CSGOEMPIRE_BROWSER_CLOSED');
     if (new URL(page.url()).origin !== 'https://csgoempire.com')
       throw new Error('CSGOEMPIRE_LOGIN_ORIGIN_INVALID');
-    await assertNoVerification(page);
+    await handleFriendlyCaptchaChallenge(page);
     const password = page
       .locator(process.env.TRADING_EMPIRE_PASSWORD_SELECTOR || visiblePassword)
       .first();

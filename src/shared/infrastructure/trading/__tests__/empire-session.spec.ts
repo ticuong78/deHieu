@@ -10,7 +10,7 @@ import {
   tokenFingerprint,
 } from '../empire-session.js';
 import type { AccountLock } from '../account-lock.js';
-import type { Response as BrowserResponse } from 'playwright';
+import type { Response as BrowserResponse, Route } from 'playwright';
 import { createHash } from 'node:crypto';
 
 const mocks = vi.hoisted(() => ({
@@ -46,6 +46,9 @@ function setup(lifetimeMinutes = 30) {
   const page = {
     on: vi.fn(),
     off: vi.fn(),
+    route: vi.fn<
+      (url: string, handler: (route: Route) => Promise<void>) => Promise<void>
+    >(() => Promise.resolve()),
     close: vi.fn(() => Promise.resolve()),
     isClosed: () => false,
     getByRole: (_role: string) => absent,
@@ -235,6 +238,31 @@ describe('csgoempire session refresh', () => {
     const s = setup();
     await s.sessions.get('already-usd');
     expect(mocks.selectUsd).not.toHaveBeenCalled();
+  });
+
+  it('aborts requests to global.frcapi.com and continues other hosts', async () => {
+    const s = setup();
+    await s.sessions.get('blocked-host');
+    const handler = s.page.route.mock.calls[0]?.[1];
+    if (!handler) throw new Error('Expected request route handler');
+
+    const abort = vi.fn(() => Promise.resolve());
+    const continueRoute = vi.fn(() => Promise.resolve());
+    const makeRoute = (requestUrl: string) =>
+      ({
+        request: () => ({ url: () => requestUrl }),
+        abort,
+        continue: continueRoute,
+      }) as unknown as Route;
+
+    await handler(makeRoute('https://global.harry-lee.com/file'));
+    expect(abort).toHaveBeenCalledWith('blockedbyclient');
+    expect(continueRoute).not.toHaveBeenCalled();
+
+    abort.mockClear();
+    await handler(makeRoute('https://csgoempire.com/match-betting'));
+    expect(abort).not.toHaveBeenCalled();
+    expect(continueRoute).toHaveBeenCalledOnce();
   });
 
   it('still rejects a non-USD token after the currency switch', async () => {

@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Page } from 'playwright';
-import { autoLogin } from '../empire-auto-login.js';
+import {
+  assertNoVerification,
+  autoLogin,
+} from '../empire-auto-login.js';
 
 function element(visible: () => boolean = () => false) {
   let value = '';
@@ -9,6 +12,9 @@ function element(visible: () => boolean = () => false) {
     or: () => result,
     filter: () => result,
     isVisible: vi.fn(() => Promise.resolve(visible())),
+    getAttribute: vi.fn(
+      (_name: string): Promise<string | null> => Promise.resolve(null),
+    ),
     fill: vi.fn((v: string) => {
       value = v;
       return Promise.resolve();
@@ -29,7 +35,12 @@ function setup() {
   let submitted = false;
   const username = element(() => true);
   const password = element(() => !submitted);
-  const verification = element();
+  const friendlyCaptcha = element();
+  friendlyCaptcha.getAttribute.mockResolvedValue(
+    'https://global.frcapi.com/api/v2/captcha/widget?origin=https%3A%2F%2Fcsgoempire.com&sitekey=FCMNIML61BALKG6F',
+  );
+  const otherVerification = element();
+  const textVerification = element();
   const alert = element();
   const submit = element(() => true);
   submit.click.mockImplementation(() => {
@@ -51,8 +62,10 @@ function setup() {
           ? submit
           : selector.includes('input[type="password"]')
             ? password
-            : verification,
-    getByText: () => verification,
+            : selector.includes('iframe[src*="frcapi.com"]')
+              ? friendlyCaptcha
+              : otherVerification,
+    getByText: () => textVerification,
     getByRole: (role: string) =>
       role === 'textbox' ? username : role === 'alert' ? alert : header,
     waitForTimeout: (_ms: number): Promise<void> => Promise.resolve(),
@@ -69,7 +82,9 @@ function setup() {
     username,
     password,
     submit,
-    verification,
+    verification: friendlyCaptcha,
+    otherVerification,
+    textVerification,
     alert,
     form,
   };
@@ -175,9 +190,40 @@ describe('csgoempire automatic UI login', () => {
   });
   it('stops at visible CAPTCHA/OTP without submitting', async () => {
     const s = setup();
-    s.verification.isVisible.mockResolvedValue(true);
+    s.otherVerification.isVisible.mockResolvedValue(true);
     await expect(
       autoLogin(s.page as unknown as Page, credentials, s.options),
+    ).rejects.toThrow('CSGOEMPIRE_VERIFICATION_REQUIRED');
+    expect(s.submit.click).not.toHaveBeenCalled();
+  });
+  it('returns Friendly Captcha metadata and no other verification challenge', async () => {
+    const s = setup();
+    s.verification.isVisible.mockResolvedValue(true);
+
+    const challenge = await assertNoVerification(s.page as unknown as Page);
+
+    expect(challenge).toEqual({
+      type: 'frc',
+      locator: s.verification,
+      origin: 'https://csgoempire.com',
+      sitekey: 'FCMNIML61BALKG6F',
+    });
+    expect(await assertNoVerification(setup().page as unknown as Page)).toBeUndefined();
+  });
+  it('throws on unsupported verification text', async () => {
+    const s = setup();
+    s.textVerification.isVisible.mockResolvedValue(true);
+
+    await expect(
+      assertNoVerification(s.page as unknown as Page),
+    ).rejects.toThrow('CSGOEMPIRE_VERIFICATION_REQUIRED');
+  });
+  it('throws on visible reCAPTCHA, hCAPTCHA, Cloudflare, or OTP elements', async () => {
+    const s = setup();
+    s.otherVerification.isVisible.mockResolvedValue(true);
+
+    await expect(
+      assertNoVerification(s.page as unknown as Page),
     ).rejects.toThrow('CSGOEMPIRE_VERIFICATION_REQUIRED');
     expect(s.submit.click).not.toHaveBeenCalled();
   });

@@ -27,7 +27,7 @@ export function createHttpWrapper(
 ): AxiosInstance {
   // Tạo một Axios Instance tiêu chuẩn
   // proxy: false — axios không tự đọc HTTPS_PROXY (nó gửi request dạng absolute-URL tới proxy);
-  // Node (NODE_USE_ENV_PROXY=1) mới là bên đi qua Squid, bằng CONNECT, TLS giữ nguyên đầu-cuối.
+  // Nếu bật NODE_USE_ENV_PROXY=1, Node xử lý proxy môi trường; mặc định kết nối trực tiếp.
   const instance = axios.create({ proxy: false, ...baseConfig });
 
   // --- EDGE OPERATIONS (Request Interceptor) ---

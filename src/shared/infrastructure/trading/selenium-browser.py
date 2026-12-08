@@ -24,7 +24,7 @@ def main():
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--external-display", action="store_true")
     parser.add_argument("--binary")
-    parser.add_argument("--proxy")  # vd http://127.0.0.1:3128 (Squid); trống = đi thẳng
+    parser.add_argument("--proxy")  # Proxy tùy chọn; trống = đi thẳng
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
         parser.error("Invalid CDP port")

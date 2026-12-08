@@ -34,6 +34,7 @@
     "start:task-runner": "node dist/apps/task-runner/main"
   },
   "dependencies": {
+    "@2captcha/captcha-solver": "^1.4.0",
     "@electric-sql/pglite": "^0.5.8",
     "@nestjs/common": "^12.0.1",
     "@nestjs/config": "^12.0.1",
