@@ -531,6 +531,18 @@ curl --fail https://api.example.com/health
 ```
 
 Chỉ start sau khi build/migration thành công. Backup DB trước migration; rollback code không tự rollback schema.
+
+Script làm sẵn các bước trên. Commit + push lên `master` trước, rồi chạy trên máy Windows:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File deploy\redeploy.ps1
+```
+
+Script dừng nếu còn commit chưa push; không có commit mới thì không làm gì (`-Force` để vẫn build/restart,
+`-SkipMigrate` để bỏ migration). Nó cài lại unit systemd đã cài nếu file trong repo đổi, restart
+`arb-backend` (và `arb-task-runner` nếu đang enable) rồi chờ `/health` trả 200.
+Build lỗi thì tự quay về commit cũ và chạy lại bản cũ; migration lỗi thì để service dừng.
+Trên VPS có thể chạy trực tiếp `sudo bash /opt/arb-ops/deploy/redeploy.sh`.
 Web cập nhật bằng push tới nhánh production của Vercel. Đổi API token thì cập nhật `WEB_USERS` và Redeploy;
 đổi `SESSION_SECRET` sẽ đăng xuất các phiên cũ.
 

@@ -85,14 +85,22 @@ export async function assertNoVerification(
 export async function handleFriendlyCaptchaChallenge(
   page: Page,
 ) {
+  console.log('Checking for FriendlyCaptcha challenge...');
+
   const result = await assertNoVerification(page);
 
+  console.log('🚀FriendlyCaptcha challenge result:', result);
+
   if(!result) return;
+
+  console.log('🚀FriendlyCaptcha challenge detected. Solving...');
 
   if(!process.env.TWOCAPTCHA_API_KEY) {
     throw new Error('TWOCAPTCHA_API_KEY is not set in environment variables');
   }
 
+  console.log('Using 2Captcha API key:', process.env.TWOCAPTCHA_API_KEY);
+  
   const solver = new TwoCaptcha.Solver(process.env.TWOCAPTCHA_API_KEY);
 
   const res = await solver.friendlyCaptcha({
@@ -100,9 +108,11 @@ export async function handleFriendlyCaptchaChallenge(
     sitekey: result.sitekey
   });
 
-  console.log('FriendlyCaptcha solved:', res.data);
+  console.log('🚀FriendlyCaptcha solved:', res.data);
 
   const input = page.locator('input[name="frc_captcha_response"]').first();
+
+  console.log('🚀Filling FriendlyCaptcha response into input field...');
 
   await input.evaluate((element: HTMLInputElement) => {
     element.type = 'text';
@@ -111,6 +121,8 @@ export async function handleFriendlyCaptchaChallenge(
       display: 'block',
     });
   });
+
+  console.log('🚀Input field is now visible. Filling in the response...');
 
   await input.fill(res.data);
 }
