@@ -506,6 +506,8 @@ export class EmpireBalanceWatcher {
             // device session vừa được gắn. Đọc lại bằng đúng header của trang trước khi kết luận hết phiên.
             await page.waitForTimeout(750);
             meta = await fetchInPage(page, META, w.headers);
+            const reLimited = rateLimit('metadata đọc lại', meta);
+            if (reLimited) throw reLimited;
             if (!good(meta))
               throw new Error(
                 `CSGOEMPIRE_BALANCE_READ_FAILED: metadata đọc lại HTTP ${meta.status}`,

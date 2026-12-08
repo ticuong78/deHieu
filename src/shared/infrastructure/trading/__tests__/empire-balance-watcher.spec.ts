@@ -502,3 +502,18 @@ describe('Chrome nền: không dội sàn khi bị giới hạn tần suất', (
     expect(loggedOutBy('/match-betting')).toBeNull();
   });
 });
+
+describe('Chrome nền: 429 ở lần đọc lại sau trạng thái guest', () => {
+  it('không đóng Chrome, không ghi lỗi, chờ Retry-After', async () => {
+    const b = browser({ meta: [200, {}], rates: [200, rates] });
+    b.page.fetchRateLimited = '20';
+    const s = sink();
+    const w = new EmpireBalanceWatcher(s);
+    await expect(w.readNow('empire-guest-429')).rejects.toThrow(
+      'CSGOEMPIRE_RATE_LIMITED: metadata đọc lại HTTP 429, chờ 30 giây',
+    );
+    expect(b.context.close).not.toHaveBeenCalled();
+    expect(s.saveEmpireBalanceError).not.toHaveBeenCalled();
+    await w.closeAll();
+  });
+});
