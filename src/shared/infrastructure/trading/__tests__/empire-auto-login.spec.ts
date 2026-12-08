@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Page } from 'playwright';
+import { Logger } from '@nestjs/common';
 import {
   assertNoVerification,
   handleFriendlyCaptchaChallenge,
@@ -13,8 +14,8 @@ function element(visible: () => boolean = () => false) {
     or: () => result,
     filter: () => result,
     isVisible: vi.fn(() => Promise.resolve(visible())),
-    getAttribute: vi.fn(
-      (_name: string): Promise<string | null> => Promise.resolve(null),
+    getAttribute: vi.fn((_name: string): Promise<string | null> =>
+      Promise.resolve(null),
     ),
     fill: vi.fn((v: string) => {
       value = v;
@@ -209,7 +210,9 @@ describe('csgoempire automatic UI login', () => {
       origin: 'https://csgoempire.com',
       sitekey: 'FCMNIML61BALKG6F',
     });
-    expect(await assertNoVerification(setup().page as unknown as Page)).toBeUndefined();
+    expect(
+      await assertNoVerification(setup().page as unknown as Page),
+    ).toBeUndefined();
   });
   it('throws on unsupported verification text', async () => {
     const s = setup();
@@ -295,6 +298,7 @@ describe('FriendlyCaptcha ẩn (widget bị chặn, 2Captcha giải)', () => {
       count: vi.fn(() => Promise.resolve(1)),
       getAttribute: vi.fn(() => Promise.resolve(widgetSrc)),
       boundingBox: vi.fn(() => Promise.resolve(null)),
+      evaluateAll: vi.fn(() => Promise.resolve([widgetSrc])),
     };
     const input = {
       count: vi.fn(() => Promise.resolve(1)),
@@ -308,6 +312,7 @@ describe('FriendlyCaptcha ẩn (widget bị chặn, 2Captcha giải)', () => {
       first: () => nothing,
       filter: () => nothing,
       isVisible: () => Promise.resolve(false),
+      evaluateAll: () => Promise.resolve([] as string[]),
     };
     const page = {
       locator: (selector: string) =>
@@ -338,6 +343,32 @@ describe('FriendlyCaptcha ẩn (widget bị chặn, 2Captcha giải)', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
+  });
+
+  it('log sitekey và tham số widget một lần cho mỗi widget, giải mã chi tiết lỗi', async () => {
+    const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
+    const warn = vi
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => {});
+    stubTwoCaptcha();
+    const detail = Buffer.from(
+      '{"sdk_v":"0.1.33","code":"unreachable"}',
+    ).toString('base64');
+    const s = frcPage(`.ERROR.UNREACHABLE~${detail}`);
+    await handleFriendlyCaptchaChallenge(s.page);
+    await handleFriendlyCaptchaChallenge(s.page);
+    const widgetLogs = log.mock.calls
+      .map(([m]) => String(m))
+      .filter((m) => m.startsWith('Widget mới'));
+    expect(widgetLogs).toHaveLength(1);
+    expect(widgetLogs[0]).toContain('sitekey=FCMNIML61BALKG6F');
+    expect(widgetLogs[0]).toContain('origin=https://csgoempire.com');
+    expect(widgetLogs[0]).not.toContain('\n');
+    expect(warn.mock.calls.map(([m]) => String(m)).join()).toContain(
+      'chi tiết lỗi widget: {"sdk_v":"0.1.33","code":"unreachable"}',
+    );
+    log.mockRestore();
+    warn.mockRestore();
   });
 
   it('không gọi 2Captcha cho captcha ẩn ở các vòng chờ thường', async () => {
