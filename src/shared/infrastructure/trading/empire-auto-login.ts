@@ -162,51 +162,123 @@ async function solveFriendlyCaptchaV2(
   throw new Error('2CAPTCHA_TIMEOUT');
 }
 
-// Chỉ để chẩn đoán: lỗi ở đây không được làm hỏng luồng đăng nhập.
-async function logHiddenFriendlyCaptcha(page: Page) {
+const frcInputSelector = 'input[name="frc_captcha_response"]';
+// Token 2Captcha đã lấy cho từng trang: điền lại nếu widget ghi đè, không trả tiền giải lần hai.
+const frcTokens = new WeakMap<Page, string>();
+
+interface FrcState {
+  frames: Locator;
+  frameCount: number;
+  values: (string | null)[];
+}
+
+// Đọc trạng thái widget và log khi nó đổi. Chỉ để chẩn đoán: lỗi ở đây không làm hỏng đăng nhập.
+async function inspectFriendlyCaptcha(page: Page): Promise<FrcState | undefined> {
   try {
     const frames = page.locator('iframe[src*="frcapi.com"]');
-    const count = await frames.count();
-    if (!count) return;
-    const inputs = page.locator('input[name="frc_captcha_response"]');
+    const frameCount = await frames.count();
+    const inputs = page.locator(frcInputSelector);
     const inputCount = await inputs.count();
-    const values: string[] = [];
+    if (!frameCount && !inputCount) return undefined;
+    const values: (string | null)[] = [];
     for (let i = 0; i < Math.min(inputCount, 5); i++)
       values.push(
-        describeFrcValue(
-          await inputs
-            .nth(i)
-            .inputValue({ timeout: 500 })
-            .catch(() => null),
-        ),
+        await inputs
+          .nth(i)
+          .inputValue({ timeout: 500 })
+          .catch(() => null),
       );
-    const state = `${count} iframe, frc_captcha_response=[${values.join(', ')}]`;
-    if (frcHiddenState.get(page) === state) return;
-    frcHiddenState.set(page, state);
-    const box = await frames.first().boundingBox();
-    frcLogger.warn(
-      `Captcha ẩn, chưa giải: ${state} ` +
-        `(boundingBox=${box ? `${Math.round(box.width)}x${Math.round(box.height)}` : 'null'}, url=${page.url()})`,
-    );
+    const state = `${frameCount} iframe, frc_captcha_response=[${values.map(describeFrcValue).join(', ')}]`;
+    if (frcHiddenState.get(page) !== state) {
+      frcHiddenState.set(page, state);
+      const box = await frames
+        .first()
+        .boundingBox()
+        .catch(() => null);
+      frcLogger.warn(
+        `Trạng thái captcha: ${state} ` +
+          `(boundingBox=${box ? `${Math.round(box.width)}x${Math.round(box.height)}` : 'null'}, url=${page.url()})`,
+      );
+    }
+    return { frames, frameCount, values };
   } catch {
-    // bỏ qua
+    return undefined;
   }
 }
 
-export async function handleFriendlyCaptchaChallenge(page: Page) {
-  const challenge = await assertNoVerification(page);
-  if (!challenge) {
-    await logHiddenFriendlyCaptcha(page);
+// Ghi token thẳng vào ô ẩn (kể cả khi khung chứa bị ẩn) và phát input/change cho form nhận.
+async function fillFriendlyCaptchaToken(page: Page, token: string) {
+  return page
+    .locator(frcInputSelector)
+    .evaluateAll((elements, value) => {
+      for (const element of elements) {
+        (element as HTMLInputElement).value = value;
+        element.dispatchEvent(new Event('input', { bubbles: true }));
+        element.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      return elements.length;
+    }, token);
+}
+
+// Sitekey quan sát được trên form đăng nhập csgoempire (samples/frc.html); dùng khi iframe
+// không có (widget bị chặn trước khi tạo iframe). Đổi được bằng TRADING_EMPIRE_FRC_SITEKEY.
+const EMPIRE_FRC_SITEKEY = 'FCMNIML61BALKG6F';
+
+async function hiddenChallenge(state: FrcState) {
+  if (state.frameCount) {
+    try {
+      const { origin, sitekey } = await extractFriendlyCaptchaChallenge(
+        state.frames.first(),
+      );
+      return { origin, sitekey };
+    } catch (error) {
+      frcLogger.warn(
+        `Không đọc được sitekey từ iframe captcha (${error instanceof Error ? error.message : String(error)}), dùng sitekey mặc định`,
+      );
+    }
+  }
+  return {
+    origin: 'https://csgoempire.com',
+    sitekey: process.env.TRADING_EMPIRE_FRC_SITEKEY || EMPIRE_FRC_SITEKEY,
+  };
+}
+
+/**
+ * FriendlyCaptcha v2 của csgoempire (thường chạy ẩn trong form đăng nhập).
+ * Theo hướng dẫn 2Captcha, token chỉ dùng được khi widget KHÔNG chạy trên trang, nên
+ * empire-session chặn mọi request tới *.frcapi.com; widget vì thế không tự giải được.
+ * - Captcha hiển thị: giải ngay (như trước).
+ * - Captcha ẩn: chỉ giải khi `solveHidden` (ngay trước khi bấm Log In), để không tốn tiền
+ *   và thời gian ở các vòng chờ khác.
+ * - Đã có token cho trang này: chỉ điền lại nếu widget ghi đè.
+ */
+export async function handleFriendlyCaptchaChallenge(
+  page: Page,
+  { solveHidden = false }: { solveHidden?: boolean } = {},
+) {
+  const visible = await assertNoVerification(page);
+  const state = await inspectFriendlyCaptcha(page);
+  if (!visible && !state) return;
+
+  // Giá trị không bắt đầu bằng "." là token (của widget hoặc của mình): không làm gì thêm.
+  const values = state?.values ?? [];
+  if (values.some((v) => v && !v.startsWith('.'))) return;
+
+  const cached = frcTokens.get(page);
+  if (cached) {
+    const filled = await fillFriendlyCaptchaToken(page, cached);
+    frcLogger.warn(`Widget ghi đè token, đã điền lại vào ${filled} ô`);
     return;
   }
 
-  const input = page.locator('input[name="frc_captcha_response"]').first();
-  const current = await input.inputValue({ timeout: 1_000 }).catch(() => null);
-  // Widget đặt sẵn ".UNACTIVATED"/".FETCHING"...; giá trị khác nghĩa là đã có token, không giải lại.
-  if (current && !current.startsWith('.')) return;
+  // Chỉ giải khi widget đang ở trạng thái chưa xong (".UNACTIVATED", ".SOLVING", ".ERROR"...).
+  if (!visible && !(solveHidden && values.some((v) => v?.startsWith('.'))))
+    return;
+
+  const challenge = visible ?? (await hiddenChallenge(state!));
 
   frcLogger.log(
-    `Phát hiện FriendlyCaptcha v2 (origin=${challenge.origin}, sitekey=${challenge.sitekey}, ô hiện tại=${current ?? 'không đọc được'}). Đang gửi 2Captcha...`,
+    `Giải FriendlyCaptcha v2 ${visible ? 'hiển thị' : 'ẩn'} (origin=${challenge.origin}, sitekey=${challenge.sitekey}, ô hiện tại=[${values.map(describeFrcValue).join(', ')}]). Đang gửi 2Captcha...`,
   );
 
   const apiKey = process.env.TWOCAPTCHA_API_KEY;
@@ -229,16 +301,11 @@ export async function handleFriendlyCaptchaChallenge(page: Page) {
     );
     throw error;
   }
+  frcTokens.set(page, token);
+  const filled = await fillFriendlyCaptchaToken(page, token);
   frcLogger.log(
-    `2Captcha giải xong sau ${Date.now() - startedAt}ms (token ${token.length} ký tự). Điền vào frc_captcha_response...`,
+    `2Captcha giải xong sau ${Date.now() - startedAt}ms (token ${token.length} ký tự), đã điền vào ${filled} ô frc_captcha_response`,
   );
-
-  await input.evaluate((element: HTMLInputElement) => {
-    element.type = 'text';
-    Object.assign(element.style, { display: 'block' });
-  });
-  await input.fill(token);
-  frcLogger.log('Đã điền token FriendlyCaptcha');
 }
 
 export async function autoLogin(
@@ -306,7 +373,8 @@ export async function autoLogin(
             throw new Error(`CSGOEMPIRE_LOGIN_TYPING_FAILED: ${field}`);
           }
         }
-        await handleFriendlyCaptchaChallenge(page);
+        // Đã gõ xong: giải captcha (kể cả loại ẩn) trước khi bấm Log In.
+        await handleFriendlyCaptchaChallenge(page, { solveHidden: true });
         network.assertHealthy();
         options.signal.throwIfAborted();
         if (new URL(page.url()).origin !== 'https://csgoempire.com')
@@ -342,6 +410,8 @@ export async function autoLogin(
             throw new Error('CSGOEMPIRE_LOGIN_SUBMIT_DISABLED');
           await page.waitForTimeout(250);
         }
+        // Điền lại token nếu widget vừa ghi đè (rẻ: không gọi 2Captcha lần hai).
+        await handleFriendlyCaptchaChallenge(page);
         await submit.click({ timeout: 10_000 });
         // Give the submitted form its own budget. Navigation and typing must not
         // consume the time allowed for the site's authentication response.

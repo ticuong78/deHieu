@@ -668,15 +668,16 @@ export class EmpireSessions {
               .map((candidate) => candidate.close()),
           );
           signal.throwIfAborted();
-          // await page.route('**/*', async (route) => {
-          //   const url = new URL(route.request().url());
-          //   console.log(`[${browserProfile}] blocked request to ${url.toJSON()}`);
-          //   // if (url.hostname === 'global.frcapi.com') {
-          //   //   await route.abort('blockedbyclient');
-          //   //   return;
-          //   // }
-          //   await route.continue();
-          // });
+          // Chặn widget FriendlyCaptcha (*.frcapi.com): theo 2Captcha, token họ giải chỉ dùng được
+          // khi widget không chạy trên trang. empire-auto-login lấy sitekey từ thẻ iframe và tự điền token.
+          await page.route('**/*', async (route) => {
+            const { hostname } = new URL(route.request().url());
+            if (hostname === 'frcapi.com' || hostname.endsWith('.frcapi.com')) {
+              await route.abort('blockedbyclient');
+              return;
+            }
+            await route.continue();
+          });
           // Ghi lại các API csgoempire mà CHÍNH trang gọi (đường dẫn + mã HTTP, không lưu nội dung),
           // và giữ phản hồi /api/v2/metadata (người dùng) của trang nếu có.
           const seen = observeSiteApi(page);

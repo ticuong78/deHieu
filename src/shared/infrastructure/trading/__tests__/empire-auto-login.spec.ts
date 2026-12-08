@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Page } from 'playwright';
 import {
   assertNoVerification,
+  handleFriendlyCaptchaChallenge,
   autoLogin,
 } from '../empire-auto-login.js';
 
@@ -279,5 +280,130 @@ describe('csgoempire automatic UI login', () => {
       autoLogin(s.page as unknown as Page, credentials, s.options),
     ).rejects.toThrow();
     expect(s.password.pressSequentially).not.toHaveBeenCalled();
+  });
+});
+
+describe('FriendlyCaptcha ẩn (widget bị chặn, 2Captcha giải)', () => {
+  const widgetSrc =
+    'https://global.frcapi.com/api/v2/captcha/widget?origin=https%3A%2F%2Fcsgoempire.com&sitekey=FCMNIML61BALKG6F';
+
+  function frcPage(initial: string) {
+    const state = { value: initial };
+    const iframe = {
+      first: () => iframe,
+      isVisible: vi.fn(() => Promise.resolve(false)),
+      count: vi.fn(() => Promise.resolve(1)),
+      getAttribute: vi.fn(() => Promise.resolve(widgetSrc)),
+      boundingBox: vi.fn(() => Promise.resolve(null)),
+    };
+    const input = {
+      count: vi.fn(() => Promise.resolve(1)),
+      nth: () => ({ inputValue: () => Promise.resolve(state.value) }),
+      evaluateAll: vi.fn((_fn: unknown, token: string) => {
+        state.value = token;
+        return Promise.resolve(1);
+      }),
+    };
+    const nothing = {
+      first: () => nothing,
+      filter: () => nothing,
+      isVisible: () => Promise.resolve(false),
+    };
+    const page = {
+      locator: (selector: string) =>
+        selector === 'iframe[src*="frcapi.com"]'
+          ? iframe
+          : selector === 'input[name="frc_captcha_response"]'
+            ? input
+            : nothing,
+      getByRole: () => nothing,
+      getByText: () => nothing,
+      url: () => 'https://csgoempire.com/match-betting',
+    } as unknown as Page;
+    return { page, input, state };
+  }
+
+  function stubTwoCaptcha(...responses: unknown[]) {
+    const fetchMock = vi.fn((_url: string, _init?: { body?: string }) =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve(responses.shift()),
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it('không gọi 2Captcha cho captcha ẩn ở các vòng chờ thường', async () => {
+    const fetchMock = stubTwoCaptcha();
+    const s = frcPage('.SOLVING');
+    await handleFriendlyCaptchaChallenge(s.page);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(s.state.value).toBe('.SOLVING');
+  });
+
+  it('trước khi bấm Log In: giải v2 bằng sitekey trong iframe, điền token, widget ghi đè thì điền lại không trả tiền lần hai', async () => {
+    vi.useFakeTimers();
+    vi.stubEnv('TWOCAPTCHA_API_KEY', 'unit-key');
+    const fetchMock = stubTwoCaptcha(
+      { errorId: 0, taskId: 7 },
+      { errorId: 0, status: 'ready', solution: { token: 'frc-token' } },
+    );
+    const s = frcPage('.UNCONNECTED');
+
+    const solving = handleFriendlyCaptchaChallenge(s.page, {
+      solveHidden: true,
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    await solving;
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://api.2captcha.com/createTask');
+    expect(JSON.parse(init?.body ?? '{}')).toEqual({
+      clientKey: 'unit-key',
+      task: {
+        type: 'FriendlyCaptchaTaskProxyless',
+        websiteURL: 'https://csgoempire.com',
+        websiteKey: 'FCMNIML61BALKG6F',
+        version: 'v2',
+      },
+    });
+    expect(s.state.value).toBe('frc-token');
+
+    s.state.value = '.ERROR';
+    await handleFriendlyCaptchaChallenge(s.page, { solveHidden: true });
+    expect(s.state.value).toBe('frc-token');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('2Captcha báo lỗi: ném lỗi rõ mã, không điền gì', async () => {
+    vi.stubEnv('TWOCAPTCHA_API_KEY', 'unit-key');
+    stubTwoCaptcha({
+      errorId: 10,
+      errorCode: 'ERROR_ZERO_BALANCE',
+      errorDescription: 'balance is zero',
+    });
+    const s = frcPage('.UNACTIVATED');
+    await expect(
+      handleFriendlyCaptchaChallenge(s.page, { solveHidden: true }),
+    ).rejects.toThrow('2CAPTCHA_ERROR_ZERO_BALANCE');
+    expect(s.input.evaluateAll).not.toHaveBeenCalled();
+  });
+
+  it('thiếu TWOCAPTCHA_API_KEY: ném lỗi trước khi gọi 2Captcha', async () => {
+    vi.stubEnv('TWOCAPTCHA_API_KEY', '');
+    const fetchMock = stubTwoCaptcha();
+    const s = frcPage('.UNACTIVATED');
+    await expect(
+      handleFriendlyCaptchaChallenge(s.page, { solveHidden: true }),
+    ).rejects.toThrow('TWOCAPTCHA_API_KEY');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

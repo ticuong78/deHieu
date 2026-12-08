@@ -255,7 +255,9 @@ describe('csgoempire session refresh', () => {
         continue: continueRoute,
       }) as unknown as Route;
 
-    await handler(makeRoute('https://global.harry-lee.com/file'));
+    await handler(
+      makeRoute('https://global.frcapi.com/api/v2/captcha/widget?sitekey=x'),
+    );
     expect(abort).toHaveBeenCalledWith('blockedbyclient');
     expect(continueRoute).not.toHaveBeenCalled();
 
