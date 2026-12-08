@@ -84,9 +84,17 @@ export async function assertNoVerification(
 
 // Log chạy trong Node (journalctl -u arb-backend), không phải console của Chrome.
 // Hàm này bị gọi lặp mỗi ~250ms khi chờ đăng nhập nên chỉ log khi thật sự gặp captcha,
-// và log "iframe bị ẩn" tối đa một lần cho mỗi trang.
+// và log "iframe bị ẩn" chỉ khi trạng thái widget đổi (số iframe, giá trị frc_captcha_response).
 const frcLogger = new Logger('FriendlyCaptcha');
-const frcHiddenLogged = new WeakSet<Page>();
+const frcHiddenState = new WeakMap<Page, string>();
+
+// Giá trị trạng thái của widget (".UNACTIVATED", ".FETCHING", ".ERROR"...) in nguyên văn;
+// token thật chỉ in độ dài.
+function describeFrcValue(value: string | null) {
+  if (value === null) return 'không đọc được';
+  if (!value) return '(rỗng)';
+  return value.startsWith('.') ? value.slice(0, 40) : `token ${value.length} ký tự`;
+}
 
 const twoCaptchaApi = 'https://api.2captcha.com';
 
@@ -160,10 +168,24 @@ async function logHiddenFriendlyCaptcha(page: Page) {
     const frames = page.locator('iframe[src*="frcapi.com"]');
     const count = await frames.count();
     if (!count) return;
-    frcHiddenLogged.add(page);
+    const inputs = page.locator('input[name="frc_captcha_response"]');
+    const inputCount = await inputs.count();
+    const values: string[] = [];
+    for (let i = 0; i < Math.min(inputCount, 5); i++)
+      values.push(
+        describeFrcValue(
+          await inputs
+            .nth(i)
+            .inputValue({ timeout: 500 })
+            .catch(() => null),
+        ),
+      );
+    const state = `${count} iframe, frc_captcha_response=[${values.join(', ')}]`;
+    if (frcHiddenState.get(page) === state) return;
+    frcHiddenState.set(page, state);
     const box = await frames.first().boundingBox();
     frcLogger.warn(
-      `Có ${count} iframe frcapi.com trên trang nhưng không hiển thị nên chưa giải ` +
+      `Captcha ẩn, chưa giải: ${state} ` +
         `(boundingBox=${box ? `${Math.round(box.width)}x${Math.round(box.height)}` : 'null'}, url=${page.url()})`,
     );
   } catch {
@@ -174,7 +196,7 @@ async function logHiddenFriendlyCaptcha(page: Page) {
 export async function handleFriendlyCaptchaChallenge(page: Page) {
   const challenge = await assertNoVerification(page);
   if (!challenge) {
-    if (!frcHiddenLogged.has(page)) await logHiddenFriendlyCaptcha(page);
+    await logHiddenFriendlyCaptcha(page);
     return;
   }
 
