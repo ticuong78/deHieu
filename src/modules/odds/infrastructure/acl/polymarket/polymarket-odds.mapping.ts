@@ -31,7 +31,12 @@ const SPORT_TAGS: Readonly<Record<number, string>> = {
   899: 'ice-hockey',
   100381: 'baseball',
   279: 'mma',
+  103767: 'table-tennis',
+  517: 'cricket',
 };
+
+/** Test cricket có kết quả hòa → moneyline không phải hai cửa; bỏ qua cả giải. */
+const TEST_CRICKET_TAG = 102842;
 
 export const polymarketSportOf = (metadata: {
   sport: string;
@@ -42,6 +47,7 @@ export const polymarketSportOf = (metadata: {
   const tags = new Set(
     (metadata.tags ?? '').split(',').map((s) => Number(s.trim())),
   );
+  if (metadata.sport === 'test' || tags.has(TEST_CRICKET_TAG)) return null;
   for (const [id, sport] of Object.entries(SPORT_TAGS))
     if (tags.has(Number(id))) return sport;
   return null;

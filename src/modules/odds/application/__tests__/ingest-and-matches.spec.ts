@@ -149,6 +149,7 @@ describe('ListMatchesHandler / GetMatchHandler', () => {
       line('polymarket', [1.6, 2.4], 60_000),
     );
     return {
+      rooms,
       list: new ListMatchesHandler(rooms, settings, teams),
       get: new GetMatchHandler(rooms, settings, () => 10),
     };
@@ -170,6 +171,30 @@ describe('ListMatchesHandler / GetMatchHandler', () => {
     expect(
       (await list.execute({ matched: true, limit: 50, offset: 0 })).total,
     ).toBe(1);
+  });
+
+  it('đếm trận theo môn bỏ qua bộ lọc môn, giữ các bộ lọc khác', async () => {
+    const { list, rooms } = await setup();
+    await rooms.setLine(
+      MatchKey.of({
+        sport: 'soccer',
+        teamX: 'arsenal',
+        teamY: 'chelsea',
+        market: 'both-teams-score',
+      }),
+      line('sptpub', [1.8, 2]),
+    );
+    const r = await list.execute({ sport: 'soccer', limit: 50, offset: 0 });
+    expect(r.total).toBe(1);
+    expect(r.sports).toEqual({ cs2: 3, soccer: 1 });
+    const matched = await list.execute({
+      sport: 'soccer',
+      matched: true,
+      limit: 50,
+      offset: 0,
+    });
+    expect(matched.total).toBe(0);
+    expect(matched.sports).toEqual({ cs2: 1 });
   });
 
   it('chi tiết trận: ma trận market × tenant theo thứ tự MARKET_TYPES', async () => {

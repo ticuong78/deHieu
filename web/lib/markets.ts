@@ -87,6 +87,10 @@ export function parseMatchId(match: string): {
   return { sport, teams: [a, b] };
 }
 
+/** Thứ tự hiển thị trong bộ lọc môn. Môn backend trả về mà không có ở đây vẫn hiện (cuối danh sách). */
+export const ESPORTS = ['cs2', 'lol', 'dota2', 'valorant'] as const;
+export const TRADITIONAL_SPORTS = ['soccer', 'basketball', 'tennis', 'ice-hockey', 'american-football', 'baseball', 'mma', 'table-tennis', 'cricket'] as const;
+
 export const SPORT_LABEL: Record<string, string> = {
   cs2: 'CS2',
   lol: 'LoL',
@@ -99,4 +103,6 @@ export const SPORT_LABEL: Record<string, string> = {
   'american-football': 'Bóng bầu dục Mỹ',
   baseball: 'Bóng chày',
   mma: 'MMA / UFC',
+  'table-tennis': 'Bóng bàn',
+  cricket: 'Cricket',
 };

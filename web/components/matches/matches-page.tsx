@@ -4,12 +4,12 @@ import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ChevronRight, SearchX, SlidersHorizontal } from 'lucide-react';
-import type { ListResult, MatchListItem } from '@/lib/types';
+import type { MatchListItem, MatchListResult } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { matchHref } from '@/lib/match-links';
 import { useApi } from '@/hooks/use-api';
 import { useIsMobile } from '@/hooks/use-media';
-import { PhasePill, SportIcon, StartsAt, Teams } from '../domain';
+import { PhasePill, SportIcon, SportOptions, StartsAt, Teams } from '../domain';
 import { FilterChip, SearchInput, Segmented, Select, Switch } from '../ui/controls';
 import { PageHeader } from '../ui/layout';
 import { Sheet } from '../ui/panel';
@@ -18,6 +18,10 @@ import { Empty, ErrorState, SkeletonRows } from '../ui/states';
 import { Table, TD, TH, THead, TR } from '../ui/table';
 import { Coverage } from '../ui/tenant';
 import { LiveStamp, Margin } from '../ui/values';
+
+/** Mỗi lần "Xem thêm" tải thêm chừng này trận; API giới hạn 500. */
+const PAGE = 200;
+const MAX_LIMIT = 500;
 
 interface Filters {
   q: string;
@@ -30,7 +34,13 @@ interface Filters {
 export function MatchesPage() {
   const router = useRouter();
   const mobile = useIsMobile();
-  const [f, setF] = useState<Filters>({ q: '', sport: '', tenant: '', phase: '', matched: false });
+  const [f, setFilters] = useState<Filters>({ q: '', sport: '', tenant: '', phase: '', matched: false });
+  const [limit, setLimit] = useState(PAGE);
+  // đổi bộ lọc → quay về trang đầu
+  const setF = (next: Filters) => {
+    setFilters(next);
+    setLimit(PAGE);
+  };
   const [sheet, setSheet] = useState(false);
   const qs = new URLSearchParams();
   if (f.q) qs.set('q', f.q.toLowerCase());
@@ -38,8 +48,8 @@ export function MatchesPage() {
   if (f.tenant) qs.set('tenant', f.tenant);
   if (f.phase) qs.set('phase', f.phase);
   if (f.matched) qs.set('matched', 'true');
-  qs.set('limit', '200');
-  const { data, error, loading, reload, updatedAt } = useApi<ListResult<MatchListItem>>(`arbitrage/matches?${qs}`, 5_000);
+  qs.set('limit', String(limit));
+  const { data, error, loading, reload, updatedAt } = useApi<MatchListResult>(`arbitrage/matches?${qs}`, 5_000);
   const minMargin = 0.02;
   const tenants = useMemo(() => [...new Set((data?.items ?? []).flatMap((m) => m.tenants))].sort(), [data]);
   const activeFilters = [f.sport, f.tenant, f.phase, f.matched ? '1' : ''].filter(Boolean).length;
@@ -47,12 +57,8 @@ export function MatchesPage() {
 
   const controls = (
     <>
-      <Select value={f.sport} onChange={(e) => setF({ ...f, sport: e.target.value })} className="md:w-32" aria-label="Môn">
-        <option value="">Mọi môn</option>
-        <option value="cs2">CS2</option>
-        <option value="lol">LoL</option>
-        <option value="dota2">Dota 2</option>
-        <option value="valorant">Valorant</option>
+      <Select value={f.sport} onChange={(e) => setF({ ...f, sport: e.target.value })} className="md:w-48" aria-label="Môn">
+        <SportOptions counts={data?.sports} />
       </Select>
       <Select value={f.tenant} onChange={(e) => setF({ ...f, tenant: e.target.value })} className="md:w-36" aria-label="Tenant">
         <option value="">Mọi tenant</option>
@@ -192,6 +198,21 @@ export function MatchesPage() {
             </tbody>
           </Table>
         )
+      ) : null}
+
+      {data && data.items.length < data.total ? (
+        <div className="mt-4 flex flex-col items-center gap-2 text-caption text-muted-fg">
+          <span className="num">
+            Đang hiện {data.items.length} / {data.total} trận
+          </span>
+          {limit < MAX_LIMIT ? (
+            <Button variant="ghost" size="sm" onClick={() => setLimit(Math.min(limit + PAGE, MAX_LIMIT))}>
+              Xem thêm
+            </Button>
+          ) : (
+            <span>Chọn môn hoặc thu hẹp bộ lọc để xem các trận còn lại.</span>
+          )}
+        </div>
       ) : null}
     </div>
   );

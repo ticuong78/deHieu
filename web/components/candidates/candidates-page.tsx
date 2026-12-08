@@ -11,7 +11,7 @@ import { cn } from '@/lib/utils';
 import { useApi } from '@/hooks/use-api';
 import { useIsMobile } from '@/hooks/use-media';
 import { useGuard, useMutate } from '../shell/shell-context';
-import { SportIcon, StartsAt } from '../domain';
+import { SportIcon, SportOptions, StartsAt } from '../domain';
 import { Button } from '../ui/button';
 import { Select } from '../ui/controls';
 import { PageHeader } from '../ui/layout';
@@ -142,12 +142,8 @@ export function CandidatesPage() {
             <Button variant="primary" size="sm" disabled={!eligible.length} disabledReason={aliasWriteReason} onClick={() => setBulkOpen(true)}>
               Tạo bí danh hàng loạt
             </Button>
-            <Select value={sport} onChange={(e) => setSport(e.target.value)} className="w-32" aria-label="Môn">
-              <option value="">Mọi môn</option>
-              <option value="cs2">CS2</option>
-              <option value="lol">LoL</option>
-              <option value="dota2">Dota 2</option>
-              <option value="valorant">Valorant</option>
+            <Select value={sport} onChange={(e) => setSport(e.target.value)} className="w-40" aria-label="Môn">
+              <SportOptions />
             </Select>
             <Select value={minScore} onChange={(e) => setMinScore(e.target.value)} className="w-36" aria-label="Điểm tối thiểu">
               {['0.5', '0.6', '0.7', '0.8', '0.9'].map((v) => (

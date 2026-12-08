@@ -277,6 +277,10 @@ describe('TraderArbitrageTask (giấy)', () => {
     expect(isLiveSportEnabled('soccer', '')).toBe(false);
     expect(isLiveSportEnabled('soccer', ' basketball, Soccer ')).toBe(true);
     expect(isLiveSportEnabled('tennis', 'soccer')).toBe(false);
+    expect(isLiveSportEnabled('cricket', '')).toBe(false);
+    expect(isLiveSportEnabled('table-tennis', 'cricket,table-tennis')).toBe(
+      true,
+    );
     expect(isLiveSportEnabled('formula-1', 'formula-1')).toBe(false);
   });
 

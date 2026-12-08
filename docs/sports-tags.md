@@ -26,7 +26,8 @@ quét bóng đá, `tagIds: [82]` chỉ Premier League. Giữ `polymarket.stream`
 | Bóng chày / MLB               | `100381` | `mlb`         |             `3` | Thắng trận gồm extra innings; chưa có trận MLB hiện tại để kiểm chứng feed |
 | MMA / UFC                     |    `279` | `ufc`         |           `117` | Thắng trận                                                                 |
 | Formula 1                     |    `435` | `f1`          |            `40` | Chưa hỗ trợ: market winner nhiều tay đua                                   |
-| Cricket                       |    `517` | theo giải     |            `21` | Chưa hỗ trợ: cần xác minh quy tắc hòa / super over                         |
+| Cricket (trừ Test)            |    `517` | theo giải     |            `21` | Thắng trận gồm super over (SPTPUB `340`); bỏ Test cricket (tag `102842`)   |
+| Bóng bàn                      | `103767` | theo giải     |            `20` | Thắng trận (SPTPUB `186`)                                                  |
 
 Các tag esports hiện có: CS2 `100780`, LoL `65`, Dota 2 `102366`, Valorant `101672`.
 Không dùng `1` (Sports) hay `100639` (Games) để chọn riêng một môn.
@@ -44,8 +45,13 @@ lệnh thật cho các môn này bằng `SPORT_LIVE_DISABLED`. Để cho phép r
 đối chiếu quy tắc thanh toán và hai cửa trên cả hai sàn, đặt
 `TRADING_LIVE_SPORTS=soccer` (hoặc danh sách mã môn ngăn bằng dấu phẩy) trong môi
 trường của tiến trình chạy trader rồi khởi động lại. Các mã được phép chọn:
-`soccer,basketball,tennis,american-football,ice-hockey,baseball,mma`. Bốn môn
+`soccer,basketball,tennis,american-football,ice-hockey,baseball,mma,table-tennis,cricket`. Bốn môn
 esports hiện có vẫn có thể giao dịch thật mà không cần biến này.
+
+Cricket: Polymarket và SPTPUB có thể xử lý khác nhau trận bị hủy / không có kết quả
+(mưa, DLS); đối chiếu quy tắc thanh toán của hai sàn trước khi bật `cricket` cho lệnh thật.
+Mã sport SPTPUB `20` (bóng bàn) theo cùng bảng mã với các môn khác, chưa đối chiếu với feed
+đang chạy; nếu không thấy trận bóng bàn nào, kiểm tra `desc.sport` trong feed.
 
 Bóng đá có kèo thắng trận ba cửa (chủ nhà / hòa / khách), còn engine hiện tính
 kèo hai cửa. Vì vậy translator **không** coi `moneyline` bóng đá là `game-winner`;

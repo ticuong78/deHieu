@@ -19,6 +19,8 @@ export const SPTPUB_SPORTS: Readonly<Record<string, string>> = {
   '5': 'tennis',
   '16': 'american-football',
   '117': 'mma',
+  '20': 'table-tennis',
+  '21': 'cricket',
 };
 
 export interface SptPubMarketMapping {
@@ -54,7 +56,15 @@ export const SPTPUB_MARKETS: Readonly<Record<string, SptPubMarketMapping>> = {
     outcomesBy: 'competitor',
     toMarket: (s, _first, sport) =>
       s === '' &&
-      ['cs2', 'lol', 'dota2', 'valorant', 'tennis', 'mma'].includes(sport)
+      [
+        'cs2',
+        'lol',
+        'dota2',
+        'valorant',
+        'tennis',
+        'table-tennis',
+        'mma',
+      ].includes(sport)
         ? 'game-winner'
         : null,
   },
@@ -121,6 +131,13 @@ export const SPTPUB_MARKETS: Readonly<Record<string, SptPubMarketMapping>> = {
     outcomesBy: 'competitor',
     toMarket: (s, _first, sport) =>
       sport === 'ice-hockey' && s === '' ? 'game-winner' : null,
+  },
+  // Cricket: thắng trận gồm super over, hai cửa (chỉ có ở trận giới hạn over; Test dùng 1x2).
+  '340': {
+    outcomes: ['4', '5'],
+    outcomesBy: 'competitor',
+    toMarket: (s, _first, sport) =>
+      sport === 'cricket' && s === '' ? 'game-winner' : null,
   },
   '251': {
     outcomes: ['4', '5'],

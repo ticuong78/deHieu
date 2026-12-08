@@ -299,6 +299,11 @@ export interface MatchListItem {
   lastUpdatedAt: number;
 }
 
+export interface MatchListResult extends ListResult<MatchListItem> {
+  /** sport → số trận khớp mọi bộ lọc trừ môn. */
+  sports: Record<string, number>;
+}
+
 export interface MatchLine {
   odds: [number, number];
   status: 'open' | 'suspended';

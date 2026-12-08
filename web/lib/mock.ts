@@ -13,6 +13,7 @@ import type {
   MatchDetail,
   MatchLine,
   MatchListItem,
+  MatchListResult,
   MatchMarketRow,
   NodeView,
   OddsTransition,
@@ -332,7 +333,7 @@ function matchDetail(id: string): MatchDetail | null {
   };
 }
 
-function matchList(search: string): ListResult<MatchListItem> {
+function matchList(search: string): MatchListResult {
   const q = new URLSearchParams(search);
   const text = (q.get('q') ?? '').toLowerCase();
   const items = MATCHES.map((m): MatchListItem => {
@@ -357,12 +358,14 @@ function matchList(search: string): ListResult<MatchListItem> {
     };
   })
     .filter((m) => !text || m.match.includes(text))
-    .filter((m) => !q.get('sport') || m.sport === q.get('sport'))
     .filter((m) => !q.get('tenant') || m.tenants.includes(q.get('tenant')!))
     .filter((m) => !q.get('phase') || m.phases.includes(q.get('phase') as Phase))
-    .filter((m) => q.get('matched') !== 'true' || m.tenants.length >= 2)
-    .sort((a, b) => (b.bestMargin ?? -1) - (a.bestMargin ?? -1));
-  return { total: items.length, items };
+    .filter((m) => q.get('matched') !== 'true' || m.tenants.length >= 2);
+  const sports: Record<string, number> = {};
+  for (const m of items) sports[m.sport] = (sports[m.sport] ?? 0) + 1;
+  const picked = items.filter((m) => !q.get('sport') || m.sport === q.get('sport')).sort((a, b) => (b.bestMargin ?? -1) - (a.bestMargin ?? -1));
+  const limit = Number(q.get('limit') ?? 50);
+  return { total: picked.length, items: picked.slice(0, limit), sports };
 }
 
 function allRows(): { m: MatchSeed; row: MatchMarketRow }[] {

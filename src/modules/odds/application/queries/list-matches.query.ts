@@ -45,6 +45,8 @@ export interface MatchListItem {
 export interface ListMatchesResult {
   readonly total: number;
   readonly items: readonly MatchListItem[];
+  /** sport → số trận khớp mọi bộ lọc trừ `sport` (để bộ lọc môn hiện đủ môn kèm số trận). */
+  readonly sports: Readonly<Record<string, number>>;
 }
 
 export interface MatchCandidatesQuery {
@@ -67,19 +69,21 @@ export class ListMatchesHandler implements QueryHandler<
   async execute(q: ListMatchesQuery): Promise<ListMatchesResult> {
     const settings = await this._settings.get();
     const needle = q.q?.toLowerCase();
-    const items = groupByMatch(
+    const others = groupByMatch(
       await this._rooms.list(),
       settings.maxStartDriftMs,
       settings.minMargin,
-    )
-      .filter(
-        (m) =>
-          (!q.sport || m.sport === q.sport) &&
-          (!q.tenant || m.tenants.includes(q.tenant)) &&
-          (!q.phase || m.phases.includes(q.phase)) &&
-          (q.matched === undefined || q.matched === m.matchedMarkets > 0) &&
-          (!needle || m.teams.some((t) => t.includes(needle))),
-      )
+    ).filter(
+      (m) =>
+        (!q.tenant || m.tenants.includes(q.tenant)) &&
+        (!q.phase || m.phases.includes(q.phase)) &&
+        (q.matched === undefined || q.matched === m.matchedMarkets > 0) &&
+        (!needle || m.teams.some((t) => t.includes(needle))),
+    );
+    const sports: Record<string, number> = {};
+    for (const m of others) sports[m.sport] = (sports[m.sport] ?? 0) + 1;
+    const items = others
+      .filter((m) => !q.sport || m.sport === q.sport)
       .sort(
         (a, b) =>
           (b.bestMargin ?? -Infinity) - (a.bestMargin ?? -Infinity) ||
@@ -89,6 +93,7 @@ export class ListMatchesHandler implements QueryHandler<
     return {
       total: items.length,
       items: items.slice(q.offset, q.offset + q.limit),
+      sports,
     };
   }
 

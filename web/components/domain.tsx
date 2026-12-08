@@ -1,22 +1,62 @@
 'use client';
 
-import { Castle, Crosshair, Gamepad2, Swords, Target } from 'lucide-react';
+import type { ComponentType, SVGProps } from 'react';
+import { Castle, Crosshair, Swords, Target, Trophy } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { fmtStamp, fmtStarts } from '@/lib/format';
-import { SPORT_LABEL } from '@/lib/markets';
+import { ESPORTS, SPORT_LABEL, TRADITIONAL_SPORTS } from '@/lib/markets';
 import type { Phase } from '@/lib/types';
 import { useNow } from '@/hooks/use-now';
 import { Hint } from './ui/tooltip';
 import { Pill } from './ui/status';
+import { AmericanFootball, Baseball, Basketball, BoxingGlove, Cricket, IceHockey, SoccerBall, TableTennis, TennisBall } from './sport-icons';
 
-const SPORT_ICON: Record<string, typeof Crosshair> = { cs2: Crosshair, lol: Swords, dota2: Castle, valorant: Target };
+const SPORT_ICON: Record<string, ComponentType<SVGProps<SVGSVGElement>>> = {
+  cs2: Crosshair,
+  lol: Swords,
+  dota2: Castle,
+  valorant: Target,
+  soccer: SoccerBall,
+  basketball: Basketball,
+  tennis: TennisBall,
+  'ice-hockey': IceHockey,
+  'american-football': AmericanFootball,
+  baseball: Baseball,
+  mma: BoxingGlove,
+  'table-tennis': TableTennis,
+  cricket: Cricket,
+};
 
 export function SportIcon({ sport, className }: { sport: string; className?: string }) {
-  const Icon = SPORT_ICON[sport] ?? Gamepad2;
+  const Icon = SPORT_ICON[sport] ?? Trophy;
   return (
     <Hint content={SPORT_LABEL[sport] ?? sport}>
       <Icon className={cn('size-4 shrink-0 stroke-[1.5] text-muted-fg', className)} aria-label={SPORT_LABEL[sport] ?? sport} />
     </Hint>
+  );
+}
+
+/**
+ * Các <option> cho bộ lọc môn: nhóm Esports / Thể thao, kèm số trận nếu có `counts`.
+ * Môn lạ backend trả về (chưa có nhãn) vẫn được liệt kê trong nhóm "Khác".
+ */
+export function SportOptions({ counts }: { counts?: Record<string, number> }) {
+  const known = new Set<string>([...ESPORTS, ...TRADITIONAL_SPORTS]);
+  const other = Object.keys(counts ?? {}).filter((s) => !known.has(s)).sort();
+  const option = (s: string) => (
+    <option key={s} value={s}>
+      {SPORT_LABEL[s] ?? s}
+      {counts ? ` (${counts[s] ?? 0})` : ''}
+    </option>
+  );
+  const total = counts ? Object.values(counts).reduce((a, b) => a + b, 0) : undefined;
+  return (
+    <>
+      <option value="">Mọi môn{total !== undefined ? ` (${total})` : ''}</option>
+      <optgroup label="Esports">{ESPORTS.map(option)}</optgroup>
+      <optgroup label="Thể thao">{TRADITIONAL_SPORTS.map(option)}</optgroup>
+      {other.length ? <optgroup label="Khác">{other.map(option)}</optgroup> : null}
+    </>
   );
 }
 

@@ -73,6 +73,8 @@ const OPT_IN_LIVE_SPORTS = new Set([
   'ice-hockey',
   'baseball',
   'mma',
+  'table-tennis',
+  'cricket',
 ]);
 
 export const isLiveSportEnabled = (

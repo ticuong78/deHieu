@@ -94,6 +94,16 @@ describe('traditional sports odds', () => {
     expect(
       polymarketSportOf({ sport: 'unknown', tags: '1,100639' }),
     ).toBeNull();
+    expect(
+      polymarketSportOf({ sport: 'wttmen', tags: '1,100639,103767,103768' }),
+    ).toBe('table-tennis');
+    expect(
+      polymarketSportOf({ sport: 'crint', tags: '1,100639,517,102803' }),
+    ).toBe('cricket');
+    // Test cricket có hòa → không ghép
+    expect(
+      polymarketSportOf({ sport: 'test', tags: '1,517,100639,102842' }),
+    ).toBeNull();
   });
 
   it('matches soccer total goals across the two feeds without using three-way moneyline', async () => {
@@ -193,6 +203,8 @@ describe('traditional sports odds', () => {
     ['4', '406', 'nhl', '1,899', 'ice-hockey'],
     ['117', '186', 'ufc', '1,279', 'mma'],
     ['3', '251', 'mlb', '1,100381', 'baseball'],
+    ['20', '186', 'ttcl', '1,100639,103767,105331', 'table-tennis'],
+    ['21', '340', 't20', '1,517,100639,102810', 'cricket'],
   ])(
     'maps %s market %s to a two-way %s winner',
     async (sptSport, market, polySport, tags, canonical) => {
