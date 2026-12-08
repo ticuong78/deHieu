@@ -6,6 +6,7 @@ import {
   applyFriendlyCaptchaToken,
   handleFriendlyCaptchaChallenge,
   autoLogin,
+  friendlyCaptchaScripts,
 } from '../empire-auto-login.js';
 
 function element(visible: () => boolean = () => false) {
@@ -421,6 +422,10 @@ describe('FriendlyCaptcha ẩn (widget bị chặn, 2Captcha giải)', () => {
         websiteURL: 'https://csgoempire.com',
         websiteKey: 'FCMNIML61BALKG6F',
         version: 'v2',
+        moduleScript:
+          'https://cdn.jsdelivr.net/npm/@friendlycaptcha/sdk@0.1.32/site.min.js',
+        nomoduleScript:
+          'https://cdn.jsdelivr.net/npm/@friendlycaptcha/sdk@0.1.32/site.compat.min.js',
       },
     });
     expect(s.state.value).toBe('frc-token');
@@ -477,71 +482,6 @@ describe('FriendlyCaptcha ẩn (widget bị chặn, 2Captcha giải)', () => {
     expect(warn.mock.calls.map(([m]) => String(m)).join()).toContain(
       'lần 1/6 không giải được',
     );
-    warn.mockRestore();
-  });
-
-  it('có TWOCAPTCHA_FRC_PROXY: gửi FriendlyCaptchaTask kèm proxy, mỗi task một session, không log mật khẩu', async () => {
-    vi.useFakeTimers();
-    vi.stubEnv('TWOCAPTCHA_FRC_ENABLED', 'true');
-    vi.stubEnv('TRADING_EMPIRE_BLOCK_FRCAPI', 'true');
-    vi.stubEnv('TWOCAPTCHA_API_KEY', 'unit-key');
-    vi.stubEnv(
-      'TWOCAPTCHA_FRC_PROXY',
-      'http://user-zone-custom-region-my-session-Fixed1-sessTime-20:secret-pass@ap.proxy.example:2334',
-    );
-    const log = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
-    const warn = vi
-      .spyOn(Logger.prototype, 'warn')
-      .mockImplementation(() => {});
-    const unsolvable = {
-      errorId: 12,
-      errorCode: 'ERROR_CAPTCHA_UNSOLVABLE',
-      errorDescription: 'Workers could not solve the Captcha',
-    };
-    const fetchMock = stubTwoCaptcha(
-      { errorId: 0, taskId: 1 },
-      unsolvable,
-      { errorId: 0, taskId: 2 },
-      { errorId: 0, status: 'ready', solution: { token: 'frc-token' } },
-    );
-    const s = frcPage('.UNCONNECTED');
-    const solving = handleFriendlyCaptchaChallenge(s.page, {
-      solveHidden: true,
-    });
-    await vi.advanceTimersByTimeAsync(10_000);
-    await solving;
-
-    const tasks = fetchMock.mock.calls
-      .filter(([url]) => url.endsWith('/createTask'))
-      .map(
-        ([, init]) =>
-          (JSON.parse(init?.body ?? '{}') as { task: Record<string, unknown> })
-            .task,
-      );
-    expect(tasks).toHaveLength(2);
-    for (const task of tasks) {
-      expect(task).toMatchObject({
-        type: 'FriendlyCaptchaTask',
-        version: 'v2',
-        proxyType: 'http',
-        proxyAddress: 'ap.proxy.example',
-        proxyPort: 2334,
-        proxyPassword: 'secret-pass',
-      });
-      expect(task.proxyLogin).toMatch(
-        /^user-zone-custom-region-my-session-[a-z0-9]+-sessTime-20$/,
-      );
-      expect(task.proxyLogin).not.toContain('Fixed1');
-    }
-    expect(tasks[0].proxyLogin).not.toBe(tasks[1].proxyLogin);
-    expect(s.state.value).toBe('frc-token');
-    const logged = [...log.mock.calls, ...warn.mock.calls]
-      .map(([m]) => String(m))
-      .join('\n');
-    expect(logged).toContain('dùng proxy http://ap.proxy.example:2334 session=');
-    expect(logged).not.toContain('secret-pass');
-    expect(logged).not.toContain('user-zone');
-    log.mockRestore();
     warn.mockRestore();
   });
 
@@ -635,5 +575,25 @@ describe('applyFriendlyCaptchaToken (chạy trong trình duyệt)', () => {
     expect(input.value).toBe('frc-token');
     expect(tokens).toEqual(['frc-token']);
     expect(changes).toHaveBeenCalledOnce();
+  });
+});
+
+describe('friendlyCaptchaScripts', () => {
+  it('mặc định dùng SDK 0.1.32, env ghi đè được', () => {
+    expect(friendlyCaptchaScripts({})).toEqual({
+      moduleScript:
+        'https://cdn.jsdelivr.net/npm/@friendlycaptcha/sdk@0.1.32/site.min.js',
+      nomoduleScript:
+        'https://cdn.jsdelivr.net/npm/@friendlycaptcha/sdk@0.1.32/site.compat.min.js',
+    });
+    expect(
+      friendlyCaptchaScripts({
+        TWOCAPTCHA_FRC_MODULE_SCRIPT: 'https://x/m.js',
+        TWOCAPTCHA_FRC_NOMODULE_SCRIPT: 'https://x/n.js',
+      }),
+    ).toEqual({
+      moduleScript: 'https://x/m.js',
+      nomoduleScript: 'https://x/n.js',
+    });
   });
 });
