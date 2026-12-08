@@ -147,6 +147,43 @@ function sleep(ms: number, signal?: AbortSignal) {
   });
 }
 
+/**
+ * Proxy cho worker 2Captcha: TWOCAPTCHA_FRC_PROXY=http://login:password@host:port
+ * (http, socks4, socks5). Nếu login có "-session-<id>" (proxy residential sticky), mỗi
+ * task dùng một session mới để lần thử lại ra IP khác. Không log login/password.
+ */
+export function twoCaptchaProxy(env: NodeJS.ProcessEnv = process.env) {
+  const raw = env.TWOCAPTCHA_FRC_PROXY?.trim();
+  if (!raw) return undefined;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error('TWOCAPTCHA_FRC_PROXY không phải URL hợp lệ');
+  }
+  const proxyType = url.protocol.replace(/:$/, '');
+  if (!['http', 'socks4', 'socks5'].includes(proxyType) || !url.port)
+    throw new Error('TWOCAPTCHA_FRC_PROXY cần dạng http://login:password@host:port');
+  const session = Math.random().toString(36).slice(2, 12);
+  const login = decodeURIComponent(url.username).replace(
+    /-session-[A-Za-z0-9]+/,
+    `-session-${session}`,
+  );
+  const sticky = login.includes(`-session-${session}`);
+  return {
+    label: `${proxyType}://${url.hostname}:${url.port}${sticky ? ` session=${session}` : ''}`,
+    task: {
+      proxyType,
+      proxyAddress: url.hostname,
+      proxyPort: Number(url.port),
+      ...(login ? { proxyLogin: login } : {}),
+      ...(url.password
+        ? { proxyPassword: decodeURIComponent(url.password) }
+        : {}),
+    },
+  };
+}
+
 // Trả undefined nếu `widgetSolved()` báo widget trong trang đã tự có token trước 2Captcha.
 async function solveFriendlyCaptchaV2(
   apiKey: string,
@@ -156,17 +193,20 @@ async function solveFriendlyCaptchaV2(
   widgetSolved?: () => Promise<boolean>,
   deadlineAt = Date.now() + TWOCAPTCHA_SOLVE_TIMEOUT_MS,
 ): Promise<string | undefined> {
+  const proxy = twoCaptchaProxy();
   const { taskId } = await twoCaptchaCall('createTask', {
     clientKey: apiKey,
     task: {
-      type: 'FriendlyCaptchaTaskProxyless',
+      type: proxy ? 'FriendlyCaptchaTask' : 'FriendlyCaptchaTaskProxyless',
       websiteURL,
       websiteKey,
       version: 'v2',
+      ...proxy?.task,
     },
   });
   if (!taskId) throw new Error('2CAPTCHA_NO_TASK_ID');
   signal?.throwIfAborted();
+  if (proxy) frcLogger.log(`2Captcha task ${taskId} dùng proxy ${proxy.label}`);
   const startedAt = Date.now();
   const deadline = Math.min(
     deadlineAt,
