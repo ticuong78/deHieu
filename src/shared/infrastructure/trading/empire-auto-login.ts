@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import type { Locator, Page } from 'playwright';
 import type {
   EmpireCredentials,
@@ -82,67 +83,50 @@ export async function assertNoVerification(
     throw new Error('CSGOEMPIRE_VERIFICATION_REQUIRED');
 }
 
-export async function handleFriendlyCaptchaChallenge(
-  page: Page,
-) {
-  await page.evaluate(() => {
-    console.log('Checking for FriendlyCaptcha challenge...');
-  });
+// Log chạy trong Node (journalctl -u arb-backend), không phải console của Chrome.
+// Hàm này bị gọi lặp mỗi ~250ms khi chờ đăng nhập nên chỉ log khi thật sự gặp captcha.
+const frcLogger = new Logger('FriendlyCaptcha');
 
-  const result = await assertNoVerification(page);
+export async function handleFriendlyCaptchaChallenge(page: Page) {
+  const challenge = await assertNoVerification(page);
+  if (!challenge) return;
 
-  await page.evaluate(() => {
-    console.log('🚀FriendlyCaptcha challenge result:', result);
-  });
+  frcLogger.log(
+    `Phát hiện FriendlyCaptcha (origin=${challenge.origin}, sitekey=${challenge.sitekey}). Đang gửi 2Captcha...`,
+  );
 
-  if(!result) return;
-
-  await page.evaluate(() => {
-    console.log('🚀FriendlyCaptcha challenge detected. Solving...');
-  });
-
-  if(!process.env.TWOCAPTCHA_API_KEY) {
+  const apiKey = process.env.TWOCAPTCHA_API_KEY;
+  if (!apiKey) {
+    frcLogger.error('Thiếu TWOCAPTCHA_API_KEY trong môi trường');
     throw new Error('TWOCAPTCHA_API_KEY is not set in environment variables');
   }
 
-  await page.evaluate(() => {
-    console.log('Using 2Captcha API key:', process.env.TWOCAPTCHA_API_KEY);
-  });
-  
-  const solver = new TwoCaptcha.Solver(process.env.TWOCAPTCHA_API_KEY);
-
-  await page.evaluate(() => {
-    console.log('🚀Initializing 2Captcha solver...');
-  });
-
-  const res = await solver.friendlyCaptcha({
-    pageurl: result.origin,
-    sitekey: result.sitekey
-  });
-
-  await page.evaluate(() => {
-    console.log('🚀FriendlyCaptcha solved:', res.data);
-  });
+  const startedAt = Date.now();
+  const solver = new TwoCaptcha.Solver(apiKey);
+  let token: string;
+  try {
+    const res = await solver.friendlyCaptcha({
+      pageurl: challenge.origin,
+      sitekey: challenge.sitekey,
+    });
+    token = res.data;
+  } catch (error) {
+    frcLogger.error(
+      `2Captcha giải thất bại sau ${Date.now() - startedAt}ms: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    throw error;
+  }
+  frcLogger.log(
+    `2Captcha giải xong sau ${Date.now() - startedAt}ms (token ${token.length} ký tự). Điền vào frc_captcha_response...`,
+  );
 
   const input = page.locator('input[name="frc_captcha_response"]').first();
-
-  await page.evaluate(() => {
-    console.log('🚀Filling FriendlyCaptcha response into input field...');
-  });
-
   await input.evaluate((element: HTMLInputElement) => {
     element.type = 'text';
-
-    Object.assign(element.style, {
-      display: 'block',
-    });
+    Object.assign(element.style, { display: 'block' });
   });
-
-  await page.evaluate(() => {
-    console.log('🚀Input field is now visible. Filling in the response...');
-  });
-
-  await input.fill(res.data);
+  await input.fill(token);
+  frcLogger.log('Đã điền token FriendlyCaptcha');
 }
 
 export async function autoLogin(
@@ -241,8 +225,7 @@ export async function autoLogin(
             break; // không đọc được trạng thái: để click tự báo lỗi
           }
           if (enabled) break;
-          await handleFriendlyCaptchaChallenge
-(page);
+          await handleFriendlyCaptchaChallenge(page);
           if (Date.now() >= enabledBy)
             throw new Error('CSGOEMPIRE_LOGIN_SUBMIT_DISABLED');
           await page.waitForTimeout(250);
@@ -257,8 +240,7 @@ export async function autoLogin(
           if (page.isClosed()) throw new Error('CSGOEMPIRE_BROWSER_CLOSED');
           if (new URL(page.url()).origin !== 'https://csgoempire.com')
             throw new Error('CSGOEMPIRE_LOGIN_ORIGIN_INVALID');
-          await handleFriendlyCaptchaChallenge
-(page);
+          await handleFriendlyCaptchaChallenge(page);
           network.assertHealthy();
           if (
             !(await password.isVisible()) &&
