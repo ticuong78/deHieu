@@ -1,5 +1,6 @@
 import {
   Inject,
+  Logger,
   Module,
   type OnApplicationBootstrap,
   type OnApplicationShutdown,
@@ -30,6 +31,8 @@ import { TASK_FACTORIES } from '../../modules/tasks/infrastructure/runtime/task-
           appUrl: cfg.get('TASK_RUNNER_APP_URL'),
           token: cfg.get('TASK_WS_TOKEN'),
           catalog: TASK_FACTORIES,
+          maxFrameBytes: cfg.get('TASK_WS_MAX_PAYLOAD_MB') * 1024 * 1024,
+          logger: new Logger('WsNodeClient'),
         }),
     },
   ],

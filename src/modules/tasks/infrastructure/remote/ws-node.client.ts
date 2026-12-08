@@ -19,6 +19,12 @@ export interface WsNodeClientOptions {
   readonly token: string;
   readonly catalog: Readonly<Record<string, TaskFactory>>;
   readonly maxReconnectDelayMs?: number;
+  /**
+   * Giới hạn một frame của app (TASK_WS_MAX_PAYLOAD_MB). Frame lớn hơn thì app đóng CẢ kết nối
+   * (1009), kéo theo mọi task trên node; nên bỏ riêng frame đó và báo lỗi cho task gửi nó.
+   */
+  readonly maxFrameBytes?: number;
+  readonly logger?: Pick<Console, 'error'>;
 }
 
 /**
@@ -119,7 +125,28 @@ export class WsNodeClient {
   }
 
   private _send(frame: NodeToAppFrame) {
-    if (this._ws?.readyState === WebSocket.OPEN)
-      this._ws.send(JSON.stringify(frame));
+    if (this._ws?.readyState !== WebSocket.OPEN) return;
+    const text = JSON.stringify(frame);
+    const max = this._opts.maxFrameBytes;
+    if (max !== undefined && frame.type === 'task') {
+      const bytes = Buffer.byteLength(text);
+      if (bytes > max) {
+        const { taskId, msg } = frame.envelope;
+        const channel = msg.type === 'data' ? (msg.channel ?? '') : '';
+        const reason = `FRAME_TOO_LARGE: ${taskId} ${msg.type}${channel ? `/${channel}` : ''} ${(bytes / 1048576).toFixed(1)} MB > ${(max / 1048576).toFixed(0)} MB, đã bỏ frame`;
+        (this._opts.logger ?? console).error(reason);
+        if (msg.type !== 'error')
+          this._send({
+            type: 'task',
+            envelope: {
+              v: TASK_PROTOCOL_VERSION,
+              taskId,
+              msg: { type: 'error', message: reason, fatal: false },
+            },
+          });
+        return;
+      }
+    }
+    this._ws.send(text);
   }
 }

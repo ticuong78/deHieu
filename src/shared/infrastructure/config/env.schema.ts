@@ -82,6 +82,8 @@ export const taskRunnerEnvSchema = z.object({
   TASK_RUNNER_NODE_ID: z.string().min(1),
   TASK_RUNNER_APP_URL: z.string().default('ws://127.0.0.1:3001'),
   TASK_WS_TOKEN: z.string().min(16),
+  // phải khớp giới hạn của app (cùng biến): frame lớn hơn app sẽ đóng cả kết nối (1009)
+  TASK_WS_MAX_PAYLOAD_MB: z.coerce.number().positive().default(64),
 });
 
 export type TaskRunnerEnv = z.infer<typeof taskRunnerEnvSchema>;
