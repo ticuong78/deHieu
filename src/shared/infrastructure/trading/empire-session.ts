@@ -306,7 +306,7 @@ async function openProfile(
     acceptDownloads: false,
     ...(proxy ? { proxy: { server: proxy, bypass: '<-loopback>' } } : {}),
     args: [
-      // '--auto-open-devtools-for-tabs',
+      '--auto-open-devtools-for-tabs',
       '--disable-save-password-bubble',
       '--disable-features=PasswordManagerOnboarding,PasswordLeakDetection',
       ...(options.login && options.port !== undefined
