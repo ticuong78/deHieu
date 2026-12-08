@@ -21,7 +21,8 @@ export function harEnabled(env: NodeJS.ProcessEnv = process.env) {
 }
 
 const logger = new Logger('HarRecorder');
-const MAX_BODY_BYTES = 2 * 1024 * 1024;
+// Bundle chính của csgoempire ~2,1 MB: để đủ chỗ cho JS của trang.
+const MAX_BODY_BYTES = 8 * 1024 * 1024;
 const SENSITIVE_HEADERS = new Set([
   'cookie',
   'set-cookie',
@@ -109,7 +110,7 @@ export function startHarRecording(
       if (body) {
         content.size = body.length;
         if (body.length > MAX_BODY_BYTES)
-          content.comment = 'bỏ nội dung: quá 2 MB';
+          content.comment = 'bỏ nội dung: quá 8 MB';
         else if (TEXT_MIME.test(mimeType))
           content.text = redact(body.toString('utf8'));
         else {

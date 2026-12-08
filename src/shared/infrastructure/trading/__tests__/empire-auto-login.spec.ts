@@ -3,6 +3,7 @@ import type { Page } from 'playwright';
 import { Logger } from '@nestjs/common';
 import {
   assertNoVerification,
+  applyFriendlyCaptchaToken,
   handleFriendlyCaptchaChallenge,
   autoLogin,
 } from '../empire-auto-login.js';
@@ -487,5 +488,34 @@ describe('FriendlyCaptcha ẩn (widget bị chặn, 2Captcha giải)', () => {
       handleFriendlyCaptchaChallenge(s.page, { solveHidden: true }),
     ).rejects.toThrow('TWOCAPTCHA_API_KEY');
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('applyFriendlyCaptchaToken (chạy trong trình duyệt)', () => {
+  it('điền ô và phát frc:widget.complete nổi lên phần tử widget, như SDK', () => {
+    // Widget của trang: listener gắn trên phần tử chứa, ô ẩn nằm bên trong.
+    const widgetElement = new EventTarget();
+    const input = Object.assign(new EventTarget(), { value: '.SOLVING' });
+    input.dispatchEvent = (event: Event) => {
+      EventTarget.prototype.dispatchEvent.call(input, event);
+      if (event.bubbles) widgetElement.dispatchEvent(event);
+      return true;
+    };
+    const tokens: string[] = [];
+    widgetElement.addEventListener('frc:widget.complete', (event) =>
+      tokens.push((event as CustomEvent<{ response: string }>).detail.response),
+    );
+    const changes = vi.fn();
+    widgetElement.addEventListener('change', changes);
+
+    const count = applyFriendlyCaptchaToken(
+      [input as unknown as Element],
+      'frc-token',
+    );
+
+    expect(count).toBe(1);
+    expect(input.value).toBe('frc-token');
+    expect(tokens).toEqual(['frc-token']);
+    expect(changes).toHaveBeenCalledOnce();
   });
 });

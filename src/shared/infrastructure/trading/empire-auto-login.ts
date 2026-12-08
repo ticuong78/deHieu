@@ -342,16 +342,36 @@ async function inspectFriendlyCaptcha(
   }
 }
 
-// Ghi token thẳng vào ô ẩn (kể cả khi khung chứa bị ẩn) và phát input/change cho form nhận.
+/**
+ * Chạy TRONG trình duyệt (truyền cho evaluateAll, không dùng biến ngoài).
+ * Trang csgoempire (FriendlyCaptchaWidget trong bundle) KHÔNG đọc ô frc_captcha_response:
+ * nó nghe `frc:widget.complete` trên phần tử widget và lấy `e.detail.response` làm token cho
+ * getToken() lúc bấm Log In (HAR 2026-12-08: chỉ điền ô thì bấm Log In không gửi request nào).
+ * SDK phát sự kiện đó lên chính phần tử widget, ô ẩn nằm bên trong nên phát từ ô và cho nổi lên.
+ */
+export function applyFriendlyCaptchaToken(
+  elements: Element[],
+  token: string,
+): number {
+  for (const element of elements) {
+    (element as HTMLInputElement).value = token;
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+    element.dispatchEvent(new Event('change', { bubbles: true }));
+    element.dispatchEvent(
+      new CustomEvent('frc:widget.complete', {
+        bubbles: true,
+        detail: { response: token, state: 'completed' },
+      }),
+    );
+  }
+  return elements.length;
+}
+
+// Ghi token vào ô ẩn và báo cho trang như thể widget vừa giải xong.
 async function fillFriendlyCaptchaToken(page: Page, token: string) {
-  return page.locator(frcInputSelector).evaluateAll((elements, value) => {
-    for (const element of elements) {
-      (element as HTMLInputElement).value = value;
-      element.dispatchEvent(new Event('input', { bubbles: true }));
-      element.dispatchEvent(new Event('change', { bubbles: true }));
-    }
-    return elements.length;
-  }, token);
+  return page
+    .locator(frcInputSelector)
+    .evaluateAll(applyFriendlyCaptchaToken, token);
 }
 
 // Sitekey quan sát được trên form đăng nhập csgoempire (samples/frc.html); dùng khi iframe
