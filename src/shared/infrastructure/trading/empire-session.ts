@@ -669,11 +669,11 @@ export class EmpireSessions {
           signal.throwIfAborted();
           await page.route('**/*', async (route) => {
             const url = new URL(route.request().url());
-            if (url.hostname === 'global.frcapi.com') {
-              console.log(`[${browserProfile}] blocked request to ${url.toJSON()}`);
-              await route.abort('blockedbyclient');
-              return;
-            }
+            console.log(`[${browserProfile}] blocked request to ${url.toJSON()}`);
+            // if (url.hostname === 'global.frcapi.com') {
+            //   await route.abort('blockedbyclient');
+            //   return;
+            // }
             await route.continue();
           });
           // Ghi lại các API csgoempire mà CHÍNH trang gọi (đường dẫn + mã HTTP, không lưu nội dung),
