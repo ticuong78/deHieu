@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { EmpireBalanceWatcher } from '../empire-balance-watcher.js';
+import {
+  EMPIRE_BALANCE_INTERVAL_MS,
+  EmpireBalanceWatcher,
+  loggedOutBy,
+  retryAfterMs,
+} from '../empire-balance-watcher.js';
 
 const mocks = vi.hoisted(() => ({
   launch: vi.fn(),
@@ -22,10 +27,16 @@ const meta = {
   },
 };
 const rates = { rates: { USD: 1, CSGOEMPIRE_COIN: 2 } };
-type Scenario = { meta?: [number, unknown]; rates?: [number, unknown] };
+type Scenario = {
+  meta?: [number, unknown, Record<string, string>?];
+  rates?: [number, unknown, Record<string, string>?];
+};
 const ok: Scenario = { meta: [200, meta], rates: [200, rates] };
 
-function response(path: string, [status, json]: [number, unknown]) {
+function response(
+  path: string,
+  [status, json, extra]: [number, unknown, Record<string, string>?],
+) {
   return {
     url: () => `https://csgoempire.com${path}`,
     status: () => status,
@@ -36,6 +47,7 @@ function response(path: string, [status, json]: [number, unknown]) {
     headers: () => ({
       'content-type':
         json === null ? 'text/html; charset=UTF-8' : 'application/json',
+      ...extra,
     }),
     request: () => ({
       method: () => 'GET',
@@ -82,6 +94,8 @@ function browser(...scenarios: Scenario[]) {
     ),
     /** fetch trong trang: chỉ được khi có header riêng của trang và `fetchOk` (sàn chưa đổi ý). */
     fetchOk: true,
+    /** Sàn giới hạn tần suất fetch trong trang: trả 429 kèm Retry-After này (giây). */
+    fetchRateLimited: null as string | null,
     evaluate: vi.fn(
       (_fn: unknown, arg: { url: string; headers: Record<string, string> }) => {
         // như Chrome thật: trang trắng không fetch được đường dẫn tương đối
@@ -91,6 +105,13 @@ function browser(...scenarios: Scenario[]) {
               `Failed to execute 'fetch' on 'Window': Failed to parse URL from ${arg.url}`,
             ),
           );
+        if (page.fetchRateLimited !== null)
+          return Promise.resolve({
+            status: 429,
+            json: null,
+            type: 'text/plain',
+            retryAfter: page.fetchRateLimited,
+          });
         const allowed =
           page.fetchOk &&
           arg.headers['x-empire-device-identifier'] === 'dev-123';
@@ -316,7 +337,7 @@ describe('Chrome nền đọc số dư csgoempire', () => {
     await w.closeAll();
   });
 
-  it('đọc nhanh (mặc định 2 giây); lỗi liên tiếp thì giãn nhịp 4s → 8s… để không dội sàn, đọc được thì về nhịp thường', async () => {
+  it('nhịp 2 giây (đặt qua env); lỗi liên tiếp thì giãn nhịp 4s → 8s… để không dội sàn, đọc được thì về nhịp thường', async () => {
     vi.useFakeTimers();
     browser({ meta: [403, null] });
     const s = sink();
@@ -406,5 +427,78 @@ describe('Chrome nền đọc số dư csgoempire', () => {
     expect(b.context.close).toHaveBeenCalled();
     expect(w.openCount).toBe(0);
     await w.closeAll();
+  });
+});
+
+describe('Chrome nền: không dội sàn khi bị giới hạn tần suất', () => {
+  it('mặc định đọc 15 giây/lần (worker chấp nhận số dư cũ tới 60 giây)', () => {
+    expect(EMPIRE_BALANCE_INTERVAL_MS).toBe(15_000);
+  });
+
+  it('fetch nhanh bị 429: không mở lại trang, không đóng Chrome, không ghi lỗi; chờ Retry-After mới đọc lại', async () => {
+    vi.useFakeTimers();
+    const b = browser(ok);
+    const s = sink();
+    const log = vi.fn();
+    const w = new EmpireBalanceWatcher(s, log, 15_000, 600_000);
+    await w.readNow('empire-rl');
+    expect(b.page.goto).toHaveBeenCalledOnce();
+
+    b.page.fetchRateLimited = '45';
+    await expect(w.readNow('empire-rl')).rejects.toThrow(
+      'CSGOEMPIRE_RATE_LIMITED: metadata HTTP 429, chờ 45 giây',
+    );
+    expect(b.page.goto).toHaveBeenCalledOnce();
+    expect(b.context.close).not.toHaveBeenCalled();
+    expect(s.saveEmpireBalanceError).not.toHaveBeenCalled();
+
+    // nhịp nền trong lúc chờ Retry-After: không gọi thêm request nào
+    b.page.evaluate.mockClear();
+    w.want('empire-rl');
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(b.page.evaluate).not.toHaveBeenCalled();
+
+    // hết Retry-After: đọc lại bằng fetch nhanh (vẫn không mở lại trang)
+    b.page.fetchRateLimited = null;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(b.page.evaluate).toHaveBeenCalled();
+    expect(b.page.goto).toHaveBeenCalledOnce();
+    await w.closeAll();
+  });
+
+  it('429 không có / quá ngắn Retry-After: chờ ít nhất 30 giây', async () => {
+    const b = browser(ok);
+    const w = new EmpireBalanceWatcher(sink());
+    await w.readNow('empire-rl2');
+    b.page.fetchRateLimited = '1';
+    await expect(w.readNow('empire-rl2')).rejects.toThrow('chờ 30 giây');
+    await w.closeAll();
+  });
+
+  it('metadata chuyển hướng /?logout=3: báo phiên bị sàn đăng xuất (lưu lỗi để worker không vào lệnh)', async () => {
+    browser({
+      meta: [302, null, { location: '/?logout=3' }],
+      rates: [200, rates],
+    });
+    const s = sink();
+    const w = new EmpireBalanceWatcher(s);
+    await expect(w.readNow('empire-out')).rejects.toThrow(
+      'CSGOEMPIRE_SESSION_EXPIRED: sàn đã đăng xuất phiên (logout=3)',
+    );
+    expect(s.saveEmpireBalanceError.mock.calls[0][1]).toContain('logout=3');
+    await w.closeAll();
+  });
+
+  it('retryAfterMs đọc cả số giây lẫn ngày giờ HTTP; loggedOutBy nhận /?logout=N', () => {
+    expect(retryAfterMs('9')).toBe(9_000);
+    expect(retryAfterMs(null)).toBeNull();
+    expect(retryAfterMs('abc')).toBeNull();
+    const now = Date.parse('2026-12-08T15:00:00Z');
+    expect(retryAfterMs('Tue, 08 Dec 2026 15:00:20 GMT', now)).toBe(20_000);
+    expect(loggedOutBy('/?logout=4')).toBe('logout=4');
+    expect(loggedOutBy('https://csgoempire.com/?a=1&logout=3')).toBe(
+      'logout=3',
+    );
+    expect(loggedOutBy('/match-betting')).toBeNull();
   });
 });

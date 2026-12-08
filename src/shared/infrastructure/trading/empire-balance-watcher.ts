@@ -17,6 +17,10 @@ interface ApiRead {
   status: number;
   json: unknown;
   type: string | null;
+  /** Retry-After của phản hồi 429 (ms); null = không có. */
+  retryAfterMs?: number | null;
+  /** Đích chuyển hướng (vd /?logout=3 khi sàn đăng xuất phiên); null = không chuyển hướng. */
+  location?: string | null;
 }
 
 const PAGE = 'https://csgoempire.com/match-betting';
@@ -24,6 +28,52 @@ const PAGE = 'https://csgoempire.com/match-betting';
 const RATES_TTL_MS = 60_000;
 /** Đọc lỗi liên tiếp: giãn nhịp đọc nền tối đa tới mức này. */
 const MAX_BACKOFF_MS = 60_000;
+/**
+ * Nhịp đọc số dư mặc định. Worker chấp nhận số dư cũ tới EMPIRE_BALANCE_MAX_AGE_MS (60s) và tự trừ
+ * tiền đã cược sau lần đọc, nên không cần đọc dồn: 2s/lần (~43.000 request/ngày) từng làm csgoempire
+ * trả 429 và đăng xuất phiên (2026-12-08).
+ */
+export const EMPIRE_BALANCE_INTERVAL_MS = 15_000;
+/** Bị 429 mà không có Retry-After (hoặc Retry-After quá ngắn): chờ ít nhất chừng này. */
+const RATE_LIMIT_MIN_WAIT_MS = 30_000;
+
+/** Retry-After (giây hoặc ngày giờ HTTP) → ms; null nếu không có / không đọc được. */
+export function retryAfterMs(
+  value: string | null | undefined,
+  now = Date.now(),
+): number | null {
+  if (!value) return null;
+  const seconds = Number(value.trim());
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+  const at = Date.parse(value);
+  return Number.isFinite(at) ? Math.max(0, at - now) : null;
+}
+
+/** Sàn giới hạn tần suất: chờ Retry-After, KHÔNG mở lại trang (mỗi lần mở ~200 request). */
+class RateLimited extends Error {
+  constructor(
+    what: string,
+    readonly waitMs: number,
+  ) {
+    super(
+      `CSGOEMPIRE_RATE_LIMITED: ${what} HTTP 429, chờ ${Math.round(waitMs / 1000)} giây`,
+    );
+  }
+}
+
+function rateLimit(what: string, r: ApiRead | null) {
+  if (r?.status !== 429) return null;
+  return new RateLimited(
+    what,
+    Math.max(RATE_LIMIT_MIN_WAIT_MS, r.retryAfterMs ?? 0),
+  );
+}
+
+/** Sàn đã đăng xuất phiên: metadata chuyển hướng tới /?logout=N. Trả "logout=N" hoặc null. */
+export function loggedOutBy(location: string | null | undefined) {
+  const m = /[?&]logout=([^&#]*)/.exec(location ?? '');
+  return m ? `logout=${m[1]}` : null;
+}
 /** Trang xin JWT BetBy (luồng phiên của bot dùng); Chrome nền KHÔNG được gọi. */
 const BETBY_SESSION_PATH = '/api/v2/match-betting/betby/user-session/';
 const META = '/api/v2/metadata';
@@ -49,10 +99,13 @@ async function toRead(r: Response): Promise<ApiRead> {
   } catch {
     json = null;
   }
+  const headers = r.headers();
   return {
     status: r.status(),
     json,
-    type: r.headers()['content-type'] ?? null,
+    type: headers['content-type'] ?? null,
+    retryAfterMs: retryAfterMs(headers['retry-after']),
+    location: headers.location ?? null,
   };
 }
 
@@ -78,28 +131,42 @@ async function fetchInPage(
   headers: Record<string, string>,
   init: { method?: 'GET' | 'POST'; body?: unknown } = {},
 ): Promise<ApiRead> {
-  return page.evaluate(
-    async ({ url, headers, method, body }) => {
-      const r = await fetch(url, {
-        method,
-        credentials: 'include',
-        headers: {
-          Accept: 'application/json',
-          ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-          ...headers,
-        },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      });
-      let json: unknown;
-      try {
-        json = JSON.parse(await r.text());
-      } catch {
-        json = null;
-      }
-      return { status: r.status, json, type: r.headers.get('content-type') };
-    },
-    { url: path, headers, method: init.method ?? 'GET', body: init.body },
-  );
+  return page
+    .evaluate(
+      async ({ url, headers, method, body }) => {
+        const r = await fetch(url, {
+          method,
+          credentials: 'include',
+          headers: {
+            Accept: 'application/json',
+            ...(body === undefined
+              ? {}
+              : { 'Content-Type': 'application/json' }),
+            ...headers,
+          },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        });
+        let json: unknown;
+        try {
+          json = JSON.parse(await r.text());
+        } catch {
+          json = null;
+        }
+        return {
+          status: r.status,
+          json,
+          type: r.headers.get('content-type'),
+          retryAfter: r.headers.get('retry-after'),
+          // fetch tự theo chuyển hướng: đích cuối là /?logout=N khi sàn đăng xuất phiên
+          location: r.redirected ? r.url : null,
+        };
+      },
+      { url: path, headers, method: init.method ?? 'GET', body: init.body },
+    )
+    .then(({ retryAfter, ...read }) => ({
+      ...read,
+      retryAfterMs: retryAfterMs(retryAfter),
+    }));
 }
 
 /** Kết quả gọi API csgoempire trong Chrome nền (JSON của chính tài khoản). */
@@ -157,7 +224,7 @@ export class EmpireBalanceWatcher {
   constructor(
     private readonly sink: EmpireBalanceSink,
     private readonly log: (message: string) => void = () => undefined,
-    private readonly intervalMs = 2_000,
+    private readonly intervalMs = EMPIRE_BALANCE_INTERVAL_MS,
     private readonly idleMs = 120_000,
   ) {}
 
@@ -229,7 +296,10 @@ export class EmpireBalanceWatcher {
   }
 
   /** Chạy thao tác UI trên tab riêng trong cùng hồ sơ; không điều hướng tab đọc số dư. */
-  async withPage<T>(profile: string, fn: (page: Page) => Promise<T>): Promise<T> {
+  async withPage<T>(
+    profile: string,
+    fn: (page: Page) => Promise<T>,
+  ): Promise<T> {
     const w = this.entry(profile);
     w.wantedUntil = Math.max(w.wantedUntil, Date.now() + this.idleMs);
     this.start();
@@ -397,9 +467,21 @@ export class EmpireBalanceWatcher {
           } catch {
             meta = rates = null; // fetch hỏng (trang đổi / đóng): mở lại trang bên dưới
           }
+          const limited =
+            rateLimit('metadata', meta) ?? rateLimit('exchange-rates', rates);
+          if (limited) throw limited;
         }
         if (!meta || !rates || !good(meta) || !good(rates))
           ({ meta, rates } = await this.reloadPage(profile, page, w));
+        const limited =
+          rateLimit('metadata (trang tự gọi)', meta) ??
+          rateLimit('exchange-rates', rates);
+        if (limited) throw limited;
+        const logout = loggedOutBy(meta.location);
+        if (logout)
+          throw new Error(
+            `CSGOEMPIRE_SESSION_EXPIRED: sàn đã đăng xuất phiên (${logout})`,
+          );
         if (!good(meta))
           throw new Error(
             `CSGOEMPIRE_BALANCE_READ_FAILED: metadata (trang tự gọi) HTTP ${meta.status}${meta.json ? '' : ` (${meta.type ?? 'không rõ kiểu'})`}`,
@@ -463,6 +545,13 @@ export class EmpireBalanceWatcher {
           e instanceof Error
             ? e.message.slice(0, 200)
             : 'CSGOEMPIRE_BALANCE_READ_FAILED';
+        if (e instanceof RateLimited) {
+          // Bị giới hạn tần suất: phiên vẫn còn → giữ Chrome và trang (mở lại = ~200 request), không ghi
+          // lỗi (số dư vừa đọc vẫn dùng được tới 60 giây), chỉ chờ Retry-After rồi đọc lại.
+          w.nextAt = Date.now() + e.waitMs;
+          this.log(`csgoempire ${profile}: Chrome nền đọc số dư — ${code}`);
+          throw e;
+        }
         await this.sink
           .saveEmpireBalanceError(resource, code)
           .catch(() => undefined);

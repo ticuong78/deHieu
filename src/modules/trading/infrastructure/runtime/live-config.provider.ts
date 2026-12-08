@@ -14,7 +14,10 @@ import type {
   PolyAccount,
   RebalanceGateway,
 } from '../../application/rebalance-executor.js';
-import { EmpireBalanceWatcher } from '../../../../shared/infrastructure/trading/empire-balance-watcher.js';
+import {
+  EMPIRE_BALANCE_INTERVAL_MS,
+  EmpireBalanceWatcher,
+} from '../../../../shared/infrastructure/trading/empire-balance-watcher.js';
 import { EmpireCaseOpener } from '../../../../shared/infrastructure/trading/empire-case-opener.js';
 import type {
   EmpireCredentials,
@@ -70,10 +73,11 @@ export class LiveConfigProvider
       ? new EmpireBalanceWatcher(
           this.locks,
           (message) => this.logger.warn(message),
-          // nhịp đọc số dư csgoempire (ms); mặc định 2 giây, tối thiểu 1 giây
+          // nhịp đọc số dư csgoempire (ms); mặc định 15 giây, tối thiểu 1 giây
           Math.max(
             1_000,
-            Number(process.env.TRADING_EMPIRE_BALANCE_INTERVAL_MS) || 2_000,
+            Number(process.env.TRADING_EMPIRE_BALANCE_INTERVAL_MS) ||
+              EMPIRE_BALANCE_INTERVAL_MS,
           ),
         )
       : null;
