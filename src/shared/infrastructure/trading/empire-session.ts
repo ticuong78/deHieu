@@ -15,6 +15,11 @@ import {
   frcapiBlocked,
 } from './empire-auto-login.js';
 import { launchSeleniumContext } from './selenium-browser.js';
+import {
+  harEnabled,
+  startHarRecording,
+  type HarRecording,
+} from './har-recorder.js';
 import { browserProxyServer } from '../http/egress-proxy.js';
 import { selectUsdSession } from './empire-currency.js';
 import type {
@@ -622,6 +627,7 @@ export class EmpireSessions {
       [accountResource('csgoempire', browserProfile)],
       async () => {
         let context: BrowserContext | undefined;
+        let har: HarRecording | undefined;
         let acquired = false;
         let adopted = false;
         const signal = options.signal ?? new AbortController().signal;
@@ -666,6 +672,14 @@ export class EmpireSessions {
           signal.throwIfAborted();
           const startupPages = context.pages();
           const page = await context.newPage();
+          // TRADING_EMPIRE_HAR=true: ghi HAR cả lần mở này (lưu khi kết thúc, trước khi đóng Chrome).
+          if (harEnabled())
+            har = startHarRecording(page, {
+              secrets: [
+                options.credentials?.username,
+                options.credentials?.password,
+              ],
+            });
           await Promise.allSettled(
             startupPages
               .filter((candidate) => candidate !== page)
@@ -1066,6 +1080,7 @@ export class EmpireSessions {
           throw new Error(error, { cause: e });
         } finally {
           signal.removeEventListener('abort', onAbort);
+          await har?.save(browserProfile);
           if (!adopted) await context?.close();
           if (acquired) this.profileHooks?.release(browserProfile);
         }
