@@ -256,12 +256,32 @@ async function bodyHint(response: Response) {
   }
 }
 
-function finite(value: unknown): number {
+const toNonNeg = (value: unknown): number | null => {
   const n =
     typeof value === 'string' || typeof value === 'number'
       ? Number(value)
       : NaN;
-  if (!Number.isFinite(n) || n < 0) throw new Error('CASH_UNAVAILABLE');
+  return Number.isFinite(n) && n >= 0 ? n : null;
+};
+/** Giá trị sàn trả (rút gọn, đã che) để ghi kèm lỗi. */
+const shown = (value: unknown) =>
+  maskSecrets(JSON.stringify(value) ?? 'undefined').slice(0, 60);
+
+/** Số tiền/số dư phải là số ≥ 0; ghi rõ TRƯỜNG nào hỏng để biết vì sao hủy. */
+function finite(value: unknown, what = 'số dư'): number {
+  const n = toNonNeg(value);
+  if (n === null)
+    throw new Error(`CASH_UNAVAILABLE: ${what} không hợp lệ (${shown(value)})`);
+  return n;
+}
+
+/** Hạn mức cược BetBy (coupon/max). Thiếu = BetBy không cho cược cửa này lúc đó, KHÔNG phải lỗi Cash. */
+function betLimit(limit: Record<string, unknown>): number {
+  const n = toNonNeg(limit.max_bet);
+  if (n === null)
+    throw new Error(
+      `CSGOEMPIRE_LIMIT_UNAVAILABLE: coupon/max không trả max_bet — ${maskSecrets(JSON.stringify(limit) ?? '').slice(0, 160)}`,
+    );
   return n;
 }
 
@@ -303,12 +323,15 @@ export function empireBalanceFrom(
     throw new Error('CSGOEMPIRE_BALANCE_TYPE_UNSUPPORTED');
   const coins = empireCoins(user);
   const fx = (rates as { rates?: Record<string, unknown> } | null)?.rates;
-  const coinsRate = finite(fx?.CSGOEMPIRE_COIN);
-  if (!coinsRate) throw new Error('CASH_UNAVAILABLE');
+  const coinsRate = finite(fx?.CSGOEMPIRE_COIN, 'tỉ giá CSGOEMPIRE_COIN');
+  if (!coinsRate)
+    throw new Error('CASH_UNAVAILABLE: tỉ giá CSGOEMPIRE_COIN bằng 0');
   // rates cùng một đơn vị gốc: coin → USD. Làm tròn XUỐNG tới cent như csgoempire hiển thị
   // (không bao giờ báo dư hơn số tiền thật; +1e-9 bù sai số dấu phẩy động khi đúng tròn cent).
   const cash =
-    Math.floor(((coins * finite(fx?.USD)) / coinsRate) * 100 + 1e-9) / 100;
+    Math.floor(
+      ((coins * finite(fx?.USD, 'tỉ giá USD')) / coinsRate) * 100 + 1e-9,
+    ) / 100;
   const username = text(user.username);
   return {
     cash,
@@ -336,7 +359,7 @@ export const EMPIRE_BALANCE_MAX_AGE_MS = 60_000;
  * Có cả hai thì PHẢI khớp (lệch ≤ 1%), không thì từ chối thay vì đoán đơn vị → không tính sai tiền.
  */
 export function empireCoins(user: Record<string, unknown>): number {
-  const fromCents = finite(user.balance) / 100;
+  const fromCents = finite(user.balance, 'user.balance csgoempire') / 100;
   const list = Array.isArray(user.balances)
     ? (user.balances as Record<string, unknown>[])
     : [];
@@ -344,7 +367,7 @@ export function empireCoins(user: Record<string, unknown>): number {
     list.find((b) => b.balance_type === user.default_balance_type) ?? list[0];
   const raw = entry?.balance_coins;
   if (raw === undefined || raw === null || raw === '') return fromCents;
-  const coins = finite(raw);
+  const coins = finite(raw, 'balance_coins csgoempire');
   const scale = Math.max(Math.abs(coins), Math.abs(fromCents), 1e-9);
   if (Math.abs(coins - fromCents) / scale > 0.01)
     throw new Error(
@@ -456,7 +479,7 @@ async function polymarketCash(
     assetType: AssetType.COLLATERAL,
   });
   // COLLATERAL is spendable cash in base units, never portfolio value.
-  const cash = finite(cashBalance.balance) / 1e6;
+  const cash = finite(cashBalance.balance, 'số dư Polymarket (CLOB)') / 1e6;
   const allowance = Math.max(
     0,
     ...Object.values(cashBalance.allowances).map((a) => Number(a) / 1e6),
@@ -608,8 +631,11 @@ export class ApiVenueOrders implements VenueOrders {
         }),
     ]);
     if (cash < p.stake) return insufficientCash(cash, p.stake, account);
-    if (finite(limit.max_bet) < p.stake)
-      throw new Error('CSGOEMPIRE_BET_LIMIT');
+    const maxBet = betLimit(limit);
+    if (maxBet < p.stake)
+      throw new Error(
+        `CSGOEMPIRE_BET_LIMIT: hạn mức BetBy ${maxBet}$ < cược ${p.stake}$`,
+      );
     return {
       cash,
       requiredCash: p.stake,
@@ -690,8 +716,8 @@ export class ApiVenueOrders implements VenueOrders {
           ? 'không có odds nào thấp hơn odds gốc mà còn bù được cả hai cửa'
           : h.stake < c.minBet
             ? `tiền bù ${h.stake}$ dưới cược tối thiểu ${c.minBet}$`
-            : h.stake > finite(limit.max_bet)
-              ? `tiền bù ${h.stake}$ vượt hạn mức BetBy ${finite(limit.max_bet)}$`
+            : h.stake > maxBet
+              ? `tiền bù ${h.stake}$ vượt hạn mức BetBy ${maxBet}$`
               : h.stake > cash
                 ? `tiền bù ${h.stake}$ vượt Cash csgoempire ${cash.toFixed(2)}$`
                 : null;
@@ -861,8 +887,14 @@ export class ApiVenueOrders implements VenueOrders {
             error: `POLYMARKET_FILL_UNCONFIRMED: lệnh vào hàng chờ (delayed) mà sau ${DELAY_WAIT_MS / 1000} giây chưa có kết quả${final.status ? ` (trạng thái ${final.status})` : ''}`,
           };
         }
-        const filledAmount = finite(response.takingAmount);
-        const notional = finite(response.makingAmount);
+        const filledAmount = finite(
+          response.takingAmount,
+          'takingAmount Polymarket trả về',
+        );
+        const notional = finite(
+          response.makingAmount,
+          'makingAmount Polymarket trả về',
+        );
         let status: VenueFill['status'] =
           response.status === OrderPostStatus.MATCHED &&
           filledAmount >= p.shares - 1e-6

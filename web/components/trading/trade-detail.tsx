@@ -37,7 +37,10 @@ export const TRADE_STATUS: Record<
 /** Lý do (mã trước dấu ":") → nhãn ngắn. */
 export const REASON_LABEL: Record<string, string> = {
   INSUFFICIENT_CASH: 'Không đủ số dư — hủy cả hai chân',
-  CASH_UNAVAILABLE: 'Không đọc được Cash — hủy cả hai chân',
+  CASH_UNAVAILABLE: 'Số dư sàn trả về không hợp lệ — hủy cả hai chân',
+  CSGOEMPIRE_LIMIT_UNAVAILABLE:
+    'BetBy không trả hạn mức cược cho cửa này — hủy cả hai chân',
+  CSGOEMPIRE_BET_LIMIT: 'Hạn mức BetBy thấp hơn tiền cược — hủy cả hai chân',
   LIVE_RECONCILIATION_REQUIRED: 'Dừng để đối soát hai chân',
   CSGOEMPIRE_SESSION_EXPIRED: 'Phiên csgoempire hết hạn',
   CSGOEMPIRE_SESSION_REJECTED: 'BetBy từ chối phiên — app tự lấy phiên mới',

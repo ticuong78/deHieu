@@ -371,6 +371,37 @@ describe('direct venue APIs', () => {
     );
   });
 
+  it('BetBy không trả max_bet: mã riêng kèm lời BetBy, không báo nhầm thành lỗi Cash', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(Response.json({ error: [{ code: 'odds_changed' }] })),
+      ),
+    );
+    const run = new ApiVenueOrders(store({ cash: 100 })).empire(
+      session,
+      plan,
+      new AbortController().signal,
+    );
+    await expect(run).rejects.toThrow(
+      /^CSGOEMPIRE_LIMIT_UNAVAILABLE: coupon\/max không trả max_bet — .*odds_changed/,
+    );
+  });
+
+  it('hạn mức BetBy thấp hơn tiền cược: ghi kèm hai con số', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(Response.json({ max_bet: '1' }))),
+    );
+    await expect(
+      new ApiVenueOrders(store({ cash: 100 })).empire(
+        session,
+        plan,
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow(/^CSGOEMPIRE_BET_LIMIT: hạn mức BetBy 1\$ < cược/);
+  });
+
   it('zero csgoempire cash is returned even if max_bet is zero', async () => {
     vi.stubGlobal(
       'fetch',
