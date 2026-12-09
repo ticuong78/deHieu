@@ -470,7 +470,7 @@ describe('csgoempire session refresh', () => {
     expect(s.close).toHaveBeenCalledOnce();
   });
 
-  it('tự lấy phiên hỏng: thử lại sau 1, 2, 5 phút (không mở Chrome mỗi nhịp); hết lượt thì bỏ cuộc + báo; đăng nhập tay xong thì báo đã ổn', async () => {
+  it('tự lấy phiên hỏng: thử lại sau 1, 2, 5 phút (không mở Chrome mỗi nhịp); hết lượt thì bỏ cuộc + báo, sau đó chỉ tự thử lại mỗi 15 phút; đăng nhập tay xong thì báo đã ổn', async () => {
     const s = setup();
     s.identify.mockResolvedValue(Response.json({}, { status: 403 }));
     const health = vi.fn();
@@ -503,12 +503,21 @@ describe('csgoempire session refresh', () => {
       'empire-test',
       expect.objectContaining({ type: 'gave_up', attempts: 4 }) as unknown,
     );
-    // bỏ cuộc: không tự thử nữa, nói rõ phải bấm Đăng nhập
-    vi.setSystemTime(Date.now() + 3_600_000);
+    // bỏ cuộc: trong 15 phút không tự thử, nói rõ phải bấm Đăng nhập
+    vi.setSystemTime(Date.now() + 14 * 60_000);
     await expect(sessions.get('empire-test')).rejects.toThrow(
       'CSGOEMPIRE_SESSION_GAVE_UP',
     );
     expect(mocks.launch).toHaveBeenCalledTimes(4);
+    // quá 15 phút: tự thử lại một lần (sự cố tạm thời qua đêm không làm hồ sơ đứng yên mãi)
+    vi.setSystemTime(Date.now() + 2 * 60_000);
+    await fail();
+    expect(mocks.launch).toHaveBeenCalledTimes(5);
+    await expect(sessions.get('empire-test')).rejects.toThrow(
+      'CSGOEMPIRE_SESSION_GAVE_UP',
+    );
+    expect(mocks.launch).toHaveBeenCalledTimes(5);
+    expect(health).toHaveBeenCalledOnce(); // không báo lại
     // người bấm Đăng nhập (force) thành công → báo đã ổn, dùng phiên mới
     s.identify.mockResolvedValue(Response.json({ currency: 'USD' }));
     const session = await sessions.get('empire-test', { force: true });
@@ -810,6 +819,78 @@ describe('nhiều tài khoản / nhiều lời gọi cùng lúc', () => {
     vi.setSystemTime(start + 20 * 60_000);
     s.locks.with.mockRejectedValueOnce(new Error('ACCOUNT_BUSY: bận'));
     expect(await s.sessions.get('busy')).toBe(first);
+  });
+
+  it('ACCOUNT_BUSY / 429 liên tiếp không làm app bỏ cuộc: chỉ hẹn thử lại', async () => {
+    const s = setup();
+    const health = vi.fn();
+    const sessions = new EmpireSessions(
+      s.locks as unknown as AccountLock,
+      undefined,
+      undefined,
+      undefined,
+      health,
+    );
+    for (let i = 0; i < 6; i++) {
+      s.locks.with.mockRejectedValueOnce(
+        new Error(
+          i % 2
+            ? 'ACCOUNT_BUSY: bận'
+            : 'CSGOEMPIRE_RATE_LIMITED: bị chặn, chờ 60 giây rồi thử lại',
+        ),
+      );
+      await expect(sessions.get('flaky')).rejects.toThrow(
+        /ACCOUNT_BUSY|CSGOEMPIRE_RATE_LIMITED/,
+      );
+      // chưa tới lượt: không gọi lại
+      await expect(sessions.get('flaky')).rejects.toThrow();
+      expect(s.locks.with).toHaveBeenCalledTimes(i + 1);
+      vi.setSystemTime(Date.now() + 61_000);
+    }
+    expect(health).not.toHaveBeenCalled();
+    expect(sessions.sessionFailures('flaky')).toMatchObject({
+      count: 0,
+      gaveUp: false,
+    });
+    const session = await sessions.get('flaky');
+    expect(session.token).toBeTruthy();
+    expect(sessions.sessionFailures('flaky')).toBeNull();
+  });
+
+  it('sàn đang giới hạn tần suất: không mở Chrome kể cả khi bấm Đăng nhập, hết hạn chờ thì mở', async () => {
+    const s = setup();
+    s.sessions.rateLimits.note('limited', 60_000);
+    await expect(s.sessions.get('limited', { force: true })).rejects.toThrow(
+      /^CSGOEMPIRE_RATE_LIMITED: .*chờ 60 giây/,
+    );
+    expect(mocks.launch).not.toHaveBeenCalled();
+    expect(s.locks.with).not.toHaveBeenCalled();
+    vi.setSystemTime(Date.now() + 61_000);
+    await s.sessions.get('limited', { force: true });
+    expect(mocks.launch).toHaveBeenCalledOnce();
+  });
+
+  it('đăng nhập hỏng sau khi sàn trả 429: báo giới hạn tần suất (theo Retry-After), không báo form lạ', async () => {
+    const s = setup();
+    const handlers: ((r: unknown) => void)[] = [];
+    s.page.on.mockImplementation((event: string, fn: (r: unknown) => void) => {
+      if (event === 'response') handlers.push(fn);
+    });
+    s.page.goto.mockImplementation(() => {
+      for (const h of handlers)
+        h({
+          url: () => 'https://csgoempire.com/match-betting',
+          status: () => 429,
+          ok: () => false,
+          headers: () => ({ 'retry-after': '90' }),
+        });
+      return Promise.reject(new Error('net::ERR_HTTP_RESPONSE_CODE_FAILURE'));
+    });
+    await expect(s.sessions.get('limited')).rejects.toThrow(
+      /^CSGOEMPIRE_RATE_LIMITED: .*chờ 90 giây/,
+    );
+    expect(s.sessions.rateLimits.remainingMs('limited')).toBe(90_000);
+    expect(s.sessions.sessionFailures('limited')).toMatchObject({ count: 0 });
   });
 
   it('không dùng token cũ khi lỗi là lâu dài (phiên hết hạn) hoặc token sắp hết', async () => {

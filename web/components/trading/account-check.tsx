@@ -65,6 +65,8 @@ const ERROR_LABEL: Record<string, string> = {
   CSGOEMPIRE_SESSION_ACCOUNT_FAILED:
     'Không đọc được tài khoản trên csgoempire — bấm Đăng nhập để xem lý do chi tiết',
   CSGOEMPIRE_BROWSER_SLOTS_BUSY: 'Đang có quá nhiều Chromium mở, thử lại sau',
+  CSGOEMPIRE_RATE_LIMITED:
+    'csgoempire đang giới hạn tần suất (HTTP 429), app tự đọc lại sau khoảng 1 phút',
   ACCOUNT_BUSY: 'Tài khoản đang bận vào lệnh, thử lại sau',
   ACCOUNT_CHECK_FAILED: 'Kiểm tra tài khoản lỗi',
 };

@@ -40,6 +40,10 @@ import {
   closeAllProfiles,
   EmpireSessions,
 } from '../../../../shared/infrastructure/trading/empire-session.js';
+import {
+  EmpireRateLimits,
+  rateLimitedError,
+} from '../../../../shared/infrastructure/trading/empire-rate-limit.js';
 
 export class LiveConfigProvider
   implements
@@ -65,6 +69,8 @@ export class LiveConfigProvider
   /** Chrome nền đọc số dư csgoempire vào Redis (worker vào lệnh đọc ở đó). */
   private readonly balances: EmpireBalanceWatcher | null;
   private readonly caseOpener = new EmpireCaseOpener();
+  /** Hạn chờ 429 của csgoempire theo hồ sơ, dùng chung: lấy phiên, đăng nhập tay, Chrome nền, mở rương. */
+  private readonly rateLimits = new EmpireRateLimits();
   constructor() {
     this.locks = process.env.REDIS_URL
       ? new AccountLock(process.env.REDIS_URL)
@@ -79,6 +85,8 @@ export class LiveConfigProvider
             Number(process.env.TRADING_EMPIRE_BALANCE_INTERVAL_MS) ||
               EMPIRE_BALANCE_INTERVAL_MS,
           ),
+          undefined,
+          this.rateLimits,
         )
       : null;
     this.sessions = this.locks
@@ -117,6 +125,7 @@ export class LiveConfigProvider
               this.logger.log(`csgoempire ${profile}: đã lấy lại được phiên`);
             for (const l of this.sessionListeners) l(profile, event);
           },
+          this.rateLimits,
         )
       : null;
   }
@@ -451,6 +460,9 @@ export class LiveConfigProvider
       throw new Error('TRADING_SECRET_KEY_REQUIRED');
     const credentials = this.credentials(account);
     if (!credentials) throw new Error('CSGOEMPIRE_LOGIN_CREDENTIALS_REQUIRED');
+    // sàn đang giới hạn tần suất: rương để lượt sau, không giữ khóa tài khoản / gọi thêm vào sàn
+    const wait = this.rateLimits.remainingMs(browserProfile);
+    if (wait > 0) throw new Error(rateLimitedError('bỏ lượt mở rương', wait));
     return this.locks.with(
       [accountResource('csgoempire', browserProfile)],
       async () => {

@@ -10,6 +10,13 @@ import {
 import type { LiveTradingConfig } from '../../application/live-trading.js';
 import { accountResource, type AccountLock } from './account-lock.js';
 import {
+  EmpireRateLimits,
+  isTransientSessionError,
+  LOGIN_RATE_LIMIT_WAIT_MS,
+  rateLimitedError,
+  retryAfterMs,
+} from './empire-rate-limit.js';
+import {
   autoLogin,
   assertNoVerification,
   frcapiBlocked,
@@ -40,6 +47,10 @@ const RETRY_AFTER_FAILURE_MS = 60_000;
  * người vận hành bấm Đăng nhập (push + sự cố). Tổng 4 lần thử trong khoảng 8 phút.
  */
 export const SESSION_RETRY_DELAYS_MS = [60_000, 120_000, 300_000] as const;
+/** Đã bỏ cuộc (trừ lỗi cần người xác minh): vẫn tự thử lại thưa chừng này một lần. */
+export const GAVE_UP_RETRY_MS = 15 * 60_000;
+/** Lỗi tạm thời (bận, 429, hết chỗ Chrome): thử lại sau ít nhất chừng này, không tính lượt. */
+const TRANSIENT_RETRY_MS = 60_000;
 /** Chờ khóa tài khoản (vd đang có lệnh đặt) thay vì báo bận ngay. */
 const LOCK_WAIT_MS = 20_000;
 /** Làm mới nền chờ chỗ mở Chrome tối đa chừng này; đăng nhập tay thì chờ tới khi có chỗ / bị hủy. */
@@ -416,6 +427,8 @@ export class EmpireSessions {
         | { type: 'gave_up'; error: string; attempts: number }
         | { type: 'recovered' },
     ) => void,
+    /** Hạn chờ 429 dùng chung với Chrome nền / mở rương của cùng hồ sơ. */
+    readonly rateLimits: EmpireRateLimits = new EmpireRateLimits(),
   ) {}
 
   /** Lần tự lấy phiên hỏng liên tiếp theo hồ sơ (không tính đăng nhập tay). */
@@ -427,6 +440,8 @@ export class EmpireSessions {
       nextAt: number;
       lastError: string;
       gaveUp: boolean;
+      /** Lỗi chỉ người mới gỡ được (vd sàn đòi xác minh): đã bỏ cuộc thì không tự thử lại nữa. */
+      hopeless?: boolean;
     }
   >();
 
@@ -468,8 +483,9 @@ export class EmpireSessions {
       this.failures.delete(browserProfile);
     const fail = this.failures.get(browserProfile);
     if (!options.force && fail) {
-      // đã thử đủ số lần: dừng, chờ người bấm Đăng nhập (không mở Chrome mỗi nhịp 30 giây)
-      if (fail.gaveUp)
+      // đã thử đủ số lần: chờ người bấm Đăng nhập, nhưng vẫn tự thử lại thưa (GAVE_UP_RETRY_MS) để
+      // sự cố tạm thời qua đêm (sàn giới hạn tần suất...) không làm hồ sơ đứng yên mãi
+      if (fail.gaveUp && (fail.hopeless || now < fail.nextAt))
         throw new Error(
           `CSGOEMPIRE_SESSION_GAVE_UP: tự lấy phiên hỏng ${fail.count} lần liên tiếp (${fail.lastError}) — bấm Đăng nhập`,
         );
@@ -551,17 +567,42 @@ export class EmpireSessions {
         ? e.message.split(':')[0].trim()
         : 'CSGOEMPIRE_SESSION_REFRESH_FAILED';
     const prev = this.failures.get(browserProfile);
-    const count = (prev?.revision === revision ? prev.count : 0) + 1;
+    const same = prev?.revision === revision ? prev : undefined;
+    const lastError = e instanceof Error ? e.message : code;
+    const now = Date.now();
+    // tài khoản bận / sàn đang giới hạn tần suất / hết chỗ mở Chrome: không phải lỗi đăng nhập →
+    // không tính lượt, chỉ hẹn thử lại sau hạn chờ (429 dội liên tục từng làm app bỏ cuộc cả đêm)
+    if (isTransientSessionError(lastError)) {
+      this.failures.set(browserProfile, {
+        revision,
+        count: same?.count ?? 0,
+        nextAt:
+          now +
+          Math.max(
+            TRANSIENT_RETRY_MS,
+            this.rateLimits.remainingMs(browserProfile, now),
+          ),
+        lastError,
+        gaveUp: same?.gaveUp ?? false,
+        ...(same?.hopeless ? { hopeless: true } : {}),
+      });
+      return;
+    }
+    const count = (same?.count ?? 0) + 1;
     const hopeless = code === 'CSGOEMPIRE_VERIFICATION_REQUIRED';
     const gaveUp = hopeless || count > SESSION_RETRY_DELAYS_MS.length;
     this.failures.set(browserProfile, {
       revision,
       count,
       nextAt:
-        Date.now() +
-        (SESSION_RETRY_DELAYS_MS[count - 1] ?? SESSION_RETRY_DELAYS_MS.at(-1)!),
-      lastError: e instanceof Error ? e.message : code,
+        now +
+        (gaveUp
+          ? GAVE_UP_RETRY_MS
+          : (SESSION_RETRY_DELAYS_MS[count - 1] ??
+            SESSION_RETRY_DELAYS_MS.at(-1)!)),
+      lastError,
       gaveUp,
+      ...(hopeless ? { hopeless: true } : {}),
     });
     if (gaveUp && !prev?.gaveUp)
       this.onSessionHealth?.(browserProfile, {
@@ -623,10 +664,19 @@ export class EmpireSessions {
     revision: string,
     options: EmpireSessionOptions,
   ): Promise<EmpireSession> {
+    // sàn vừa giới hạn tần suất IP này: mở Chrome / bấm đăng nhập lúc này chỉ kéo dài thời gian bị chặn
+    const wait = this.rateLimits.remainingMs(browserProfile);
+    if (wait > 0)
+      return Promise.reject(
+        new Error(
+          rateLimitedError('sàn đang giới hạn tần suất (HTTP 429)', wait),
+        ),
+      );
     return this.locks.with(
       [accountResource('csgoempire', browserProfile)],
       async () => {
         let context: BrowserContext | undefined;
+        let seen: ReturnType<typeof observeSiteApi> | undefined;
         let har: HarRecording | undefined;
         let acquired = false;
         let adopted = false;
@@ -703,7 +753,7 @@ export class EmpireSessions {
             });
           // Ghi lại các API csgoempire mà CHÍNH trang gọi (đường dẫn + mã HTTP, không lưu nội dung),
           // và giữ phản hồi /api/v2/metadata (người dùng) của trang nếu có.
-          const seen = observeSiteApi(page);
+          seen = observeSiteApi(page);
           let sessionReceived = false;
           const response = page.waitForResponse(
             async (r) => {
@@ -1042,6 +1092,29 @@ export class EmpireSessions {
         } catch (e) {
           if (signal.aborted)
             throw new Error('CSGOEMPIRE_LOGIN_CANCELLED', { cause: e });
+          // hỏng giữa chừng mà sàn đã trả 429 (vd trang "quá nhiều request từ IP này"): đó mới là
+          // nguyên nhân, không phải form đăng nhập lạ / phiên hết hạn → ghi hạn chờ, báo lỗi tạm thời
+          const limited = seen?.rateLimitedMs();
+          if (
+            limited != null &&
+            // lỗi sàn đã trả lời rõ (sai tài khoản, đòi xác minh...) giữ nguyên
+            !(
+              e instanceof Error &&
+              (e.message === RELOGIN ||
+                /^CSGOEMPIRE_(VERIFICATION_REQUIRED|LOGIN_(ACCOUNT_MISMATCH|REJECTED))/.test(
+                  e.message,
+                ))
+            )
+          ) {
+            this.rateLimits.note(browserProfile, limited);
+            throw new Error(
+              rateLimitedError(
+                'đăng nhập bị sàn giới hạn tần suất (HTTP 429)',
+                limited,
+              ),
+              { cause: e },
+            );
+          }
           // không ghi vào cache như lỗi lâu dài: refresh() sẽ mở lại và đăng nhập từ đầu
           if (e instanceof Error && e.message === RELOGIN) throw e;
           if (
@@ -1281,12 +1354,21 @@ function observeSiteApi(page: {
   const balances: string[] = [];
   let user: InPageUser | null = null;
   let headers = Promise.resolve<Record<string, string>>({});
+  /** Hạn chờ lớn nhất của các phản hồi 429 từ csgoempire (null = chưa bị 429). */
+  let limitedMs: number | null = null;
   page.on?.('response', (r: BrowserResponse) => {
     let url: URL;
     try {
       url = new URL(r.url());
     } catch {
       return;
+    }
+    if (/(^|\.)csgoempire\.com$/.test(url.hostname) && r.status() === 429) {
+      const wait = Math.max(
+        LOGIN_RATE_LIMIT_WAIT_MS,
+        retryAfterMs(r.headers()['retry-after']) ?? 0,
+      );
+      limitedMs = Math.max(limitedMs ?? 0, wait);
     }
     const empire =
       /(^|\.)csgoempire\.com$/.test(url.hostname) &&
@@ -1336,6 +1418,7 @@ function observeSiteApi(page: {
   return {
     user: () => user,
     headers: () => headers,
+    rateLimitedMs: () => limitedMs,
     summary: () => [...new Set(calls)].slice(0, 25).join(', '),
     balances: () => [...new Set(balances)].join(' | '),
   };

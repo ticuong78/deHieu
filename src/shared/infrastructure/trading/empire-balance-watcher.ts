@@ -1,7 +1,10 @@
 import type { BrowserContext, Page, Response } from 'playwright';
 import { accountResource, type EmpireBalanceSnapshot } from './account-lock.js';
 import { closeProfile, launchProfile } from './empire-session.js';
+import { retryAfterMs, type EmpireRateLimits } from './empire-rate-limit.js';
 import { empireBalanceFrom } from './venue-orders.js';
+
+export { retryAfterMs };
 
 /** Nơi ghi số dư (Redis qua AccountLock) để worker vào lệnh đọc. */
 export interface EmpireBalanceSink {
@@ -36,18 +39,6 @@ const MAX_BACKOFF_MS = 60_000;
 export const EMPIRE_BALANCE_INTERVAL_MS = 15_000;
 /** Bị 429 mà không có Retry-After (hoặc Retry-After quá ngắn): chờ ít nhất chừng này. */
 const RATE_LIMIT_MIN_WAIT_MS = 30_000;
-
-/** Retry-After (giây hoặc ngày giờ HTTP) → ms; null nếu không có / không đọc được. */
-export function retryAfterMs(
-  value: string | null | undefined,
-  now = Date.now(),
-): number | null {
-  if (!value) return null;
-  const seconds = Number(value.trim());
-  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
-  const at = Date.parse(value);
-  return Number.isFinite(at) ? Math.max(0, at - now) : null;
-}
 
 /** Sàn giới hạn tần suất: chờ Retry-After, KHÔNG mở lại trang (mỗi lần mở ~200 request). */
 class RateLimited extends Error {
@@ -226,6 +217,8 @@ export class EmpireBalanceWatcher {
     private readonly log: (message: string) => void = () => undefined,
     private readonly intervalMs = EMPIRE_BALANCE_INTERVAL_MS,
     private readonly idleMs = 120_000,
+    /** Hạn chờ 429 dùng chung với luồng lấy phiên / mở rương của cùng hồ sơ. */
+    private readonly rateLimits?: EmpireRateLimits,
   ) {}
 
   /** Profile chạy thật cần số dư của hồ sơ này (gọi lặp lại; thôi gọi quá `idleMs` thì đóng Chrome). */
@@ -433,6 +426,9 @@ export class EmpireBalanceWatcher {
     const w = this.watched.get(profile);
     if (!w || w.paused || w.reading || w.calling) return;
     if (w.wantedUntil > Date.now() && Date.now() < w.nextAt) return; // đang giãn nhịp vì lỗi
+    // đăng nhập / làm mới phiên vừa bị 429: đọc nền lúc này chỉ kéo dài thời gian bị chặn
+    if (w.wantedUntil > Date.now() && this.rateLimits?.remainingMs(profile))
+      return;
     if (w.wantedUntil <= Date.now()) {
       // không còn profile chạy thật nào dùng: đóng Chrome cho nhẹ máy
       await this.closeBrowser(profile, w);
@@ -551,6 +547,7 @@ export class EmpireBalanceWatcher {
           // Bị giới hạn tần suất: phiên vẫn còn → giữ Chrome và trang (mở lại = ~200 request), không ghi
           // lỗi (số dư vừa đọc vẫn dùng được tới 60 giây), chỉ chờ Retry-After rồi đọc lại.
           w.nextAt = Date.now() + e.waitMs;
+          this.rateLimits?.note(profile, e.waitMs);
           this.log(`csgoempire ${profile}: Chrome nền đọc số dư — ${code}`);
           throw e;
         }

@@ -123,6 +123,8 @@ const errors: Record<string, string> = {
     'Đã điền đủ tài khoản/mật khẩu nhưng nút Log In vẫn bị khóa sau 10 giây — thường do trang đang chờ một bước xác minh (CAPTCHA / Cloudflare). Xem cửa sổ Chromium.',
   CSGOEMPIRE_BROWSER_SLOTS_BUSY:
     'Đang có quá nhiều Chromium mở cùng lúc (TRADING_MAX_BROWSERS). Thử lại sau ít phút.',
+  CSGOEMPIRE_RATE_LIMITED:
+    'csgoempire đang chặn vì có quá nhiều request từ IP này (HTTP 429). App đã không mở Chromium để tránh bị chặn lâu hơn — đợi khoảng 1 phút rồi bấm lại.',
   CSGOEMPIRE_SESSION_ACCESS_BLOCKED:
     'BetBy không cho phép tài khoản hoặc vị trí hiện tại sử dụng phiên này.',
   CSGOEMPIRE_SESSION_COOKIE_MISSING:
