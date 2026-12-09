@@ -1,5 +1,6 @@
 import type { Page, Response } from 'playwright';
 import { assertNoVerification } from './empire-auto-login.js';
+import { sessionResponseJson } from './empire-session-capture.js';
 
 /** Use the site's currency dialog so its own security flow issues the new JWT. */
 export async function selectUsdSession(
@@ -29,7 +30,7 @@ export async function selectUsdSession(
       )
         return;
       if (!candidate.ok()) return resolveResponse(candidate);
-      const body = (await candidate.json()) as {
+      const body = (await sessionResponseJson(page, candidate)) as {
         success?: boolean;
         data?: { token?: unknown };
       } | null;

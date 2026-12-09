@@ -29,6 +29,10 @@ import {
 } from './har-recorder.js';
 import { browserProxyServer } from '../http/egress-proxy.js';
 import { selectUsdSession } from './empire-currency.js';
+import {
+  installSessionCapture,
+  sessionResponseJson,
+} from './empire-session-capture.js';
 import type {
   EmpireCredentials,
   EmpireLoginStage,
@@ -783,6 +787,8 @@ export class EmpireSessions {
           // Ghi lại các API csgoempire mà CHÍNH trang gọi (đường dẫn + mã HTTP, không lưu nội dung),
           // và giữ phản hồi /api/v2/metadata (người dùng) của trang nếu có.
           seen = observeSiteApi(page);
+          // chép thân phản hồi JWT ngay trong trang: Playwright đôi khi không đọc được thân
+          await installSessionCapture(page);
           let sessionReceived = false;
           const response = page.waitForResponse(
             async (r) => {
@@ -794,7 +800,9 @@ export class EmpireSessions {
                 );
               if (!matches) return false;
               if (!r.ok()) return !options.credentials;
-              const payload: unknown = await r.json().catch(() => null);
+              const payload: unknown = await sessionResponseJson(page, r).catch(
+                () => null,
+              );
               // An unauthenticated page can reply HTTP 200 / success:true
               // with an empty token. That must not skip the login form.
               if (!sessionToken(payload)) return false;
@@ -857,7 +865,9 @@ export class EmpireSessions {
           // Saved profiles commonly use coins (EMP). Change the site's display
           // currency and use its replacement session; never relabel an EMP JWT.
           if (res.ok()) {
-            const initialToken = sessionToken(await res.json());
+            const initialToken = sessionToken(
+              await sessionResponseJson(page, res),
+            );
             let initialCurrency: unknown;
             try {
               const claims = JSON.parse(
@@ -884,7 +894,7 @@ export class EmpireSessions {
                 ? SESSION_EXPIRED
                 : 'CSGOEMPIRE_SESSION_REQUEST_REJECTED',
             );
-          const data: unknown = await res.json();
+          const data: unknown = await sessionResponseJson(page, res);
           const token = sessionToken(data);
           if (!token) throw new Error('CSGOEMPIRE_SESSION_REQUEST_REJECTED');
           function invalidSession(
