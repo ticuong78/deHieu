@@ -431,6 +431,20 @@ export class EmpireSessions {
     readonly rateLimits: EmpireRateLimits = new EmpireRateLimits(),
   ) {}
 
+  /**
+   * Mỗi lần tự lấy phiên hỏng (để ghi log lý do — trước đây chỉ log khi đã bỏ cuộc). `counted` =
+   * false: lỗi tạm thời (429, bận…), không tính vào số lần hỏng. `retryInMs` null = không tự thử nữa.
+   */
+  onRefreshFailed?: (
+    browserProfile: string,
+    event: {
+      error: string;
+      attempts: number;
+      retryInMs: number | null;
+      counted: boolean;
+    },
+  ) => void;
+
   /** Lần tự lấy phiên hỏng liên tiếp theo hồ sơ (không tính đăng nhập tay). */
   private readonly failures = new Map<
     string,
@@ -540,6 +554,7 @@ export class EmpireSessions {
         // lấy được phiên (tự động hay đăng nhập tay): xóa đếm lỗi; trước đó đã bỏ cuộc → báo đã ổn
         const before = this.failures.get(browserProfile);
         this.failures.delete(browserProfile);
+        this.rateLimits.clear(browserProfile);
         if (before?.gaveUp)
           this.onSessionHealth?.(browserProfile, { type: 'recovered' });
         return session;
@@ -586,6 +601,12 @@ export class EmpireSessions {
         gaveUp: same?.gaveUp ?? false,
         ...(same?.hopeless ? { hopeless: true } : {}),
       });
+      this.onRefreshFailed?.(browserProfile, {
+        error: lastError,
+        attempts: same?.count ?? 0,
+        retryInMs: this.failures.get(browserProfile)!.nextAt - now,
+        counted: false,
+      });
       return;
     }
     const count = (same?.count ?? 0) + 1;
@@ -603,6 +624,14 @@ export class EmpireSessions {
       lastError,
       gaveUp,
       ...(hopeless ? { hopeless: true } : {}),
+    });
+    this.onRefreshFailed?.(browserProfile, {
+      error: lastError,
+      attempts: count,
+      retryInMs: hopeless
+        ? null
+        : this.failures.get(browserProfile)!.nextAt - now,
+      counted: true,
     });
     if (gaveUp && !prev?.gaveUp)
       this.onSessionHealth?.(browserProfile, {
@@ -1106,11 +1135,17 @@ export class EmpireSessions {
                 ))
             )
           ) {
-            this.rateLimits.note(browserProfile, limited);
+            // mở Chrome bị 429 liên tiếp: chờ giãn dần (1, 2, 4… phút)
+            const wait = this.rateLimits.note(
+              browserProfile,
+              limited,
+              Date.now(),
+              true,
+            );
             throw new Error(
               rateLimitedError(
                 'đăng nhập bị sàn giới hạn tần suất (HTTP 429)',
-                limited,
+                wait,
               ),
               { cause: e },
             );

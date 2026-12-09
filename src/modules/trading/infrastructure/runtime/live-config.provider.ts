@@ -128,6 +128,15 @@ export class LiveConfigProvider
           this.rateLimits,
         )
       : null;
+    if (this.sessions)
+      this.sessions.onRefreshFailed = (profile, e) =>
+        this.logger.warn(
+          `csgoempire ${profile}: tự lấy phiên lỗi — ${e.error.slice(0, 200)}${
+            e.counted
+              ? ` (lần hỏng ${e.attempts})`
+              : ' (tạm thời, không tính lượt)'
+          }${e.retryInMs == null ? ' — không tự thử nữa' : `, thử lại sau ${Math.round(e.retryInMs / 1000)} giây`}`,
+        );
   }
 
   private readonly sessionListeners: ((
