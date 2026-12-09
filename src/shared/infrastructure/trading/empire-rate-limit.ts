@@ -4,10 +4,69 @@
  * ghi chung vào đây; trong lúc còn hạn chờ thì KHÔNG mở Chrome / đăng nhập nữa, vì càng gọi càng bị
  * giới hạn lâu hơn.
  */
+/** Nơi lưu hạn chờ (Redis) để khởi động lại backend không xóa mức chờ đang tăng dần. */
+export interface EmpireRateLimitStore {
+  saveEmpireRateLimit(
+    profile: string,
+    state: { until: number; strikes: number; at: number } | null,
+  ): Promise<void>;
+  loadEmpireRateLimits(): Promise<
+    Record<string, { until: number; strikes: number; at: number }>
+  >;
+}
+
+/** Mức tăng dần chỉ giữ tới chừng này sau lần 429 cuối (khớp TTL bản ghi Redis). */
+const STRIKES_KEEP_MS = 60 * 60_000;
+
 export class EmpireRateLimits {
   private readonly until = new Map<string, number>();
   /** Số lần MỞ CHROME liên tiếp bị 429 (mỗi lần tải trang ~200 request). */
   private readonly strikes = new Map<string, number>();
+  private readonly updatedAt = new Map<string, number>();
+
+  constructor(
+    private readonly store?: EmpireRateLimitStore,
+    private readonly onStoreError?: (error: unknown) => void,
+  ) {}
+
+  /**
+   * Nạp hạn chờ đã lưu (gọi một lần lúc khởi động, trước lần lấy phiên đầu). Lấy giá trị lớn hơn
+   * giữa bộ nhớ và Redis; lỗi Redis thì bỏ qua (chạy như chưa từng bị 429).
+   */
+  async restore(now = Date.now()): Promise<void> {
+    if (!this.store) return;
+    let saved: Awaited<
+      ReturnType<EmpireRateLimitStore['loadEmpireRateLimits']>
+    >;
+    try {
+      saved = await this.store.loadEmpireRateLimits();
+    } catch (error) {
+      this.onStoreError?.(error);
+      return;
+    }
+    for (const [profile, s] of Object.entries(saved)) {
+      if (now - s.at > STRIKES_KEEP_MS && s.until <= now) continue;
+      if (s.until > (this.until.get(profile) ?? 0))
+        this.until.set(profile, s.until);
+      if (s.strikes > (this.strikes.get(profile) ?? 0))
+        this.strikes.set(profile, s.strikes);
+      this.updatedAt.set(
+        profile,
+        Math.max(s.at, this.updatedAt.get(profile) ?? 0),
+      );
+    }
+  }
+
+  private persist(profile: string, now: number) {
+    if (!this.store) return;
+    const strikes = this.strikes.get(profile) ?? 0;
+    const until = this.until.get(profile) ?? 0;
+    const state =
+      strikes > 0 || until > now ? { until, strikes, at: now } : null;
+    void this.store
+      .saveEmpireRateLimit(profile, state)
+      .catch((error) => this.onStoreError?.(error));
+  }
 
   /**
    * Sàn vừa trả 429: chờ ít nhất `waitMs` (giữ hạn dài hơn nếu đã có). Trả về thời gian phải chờ.
@@ -21,6 +80,11 @@ export class EmpireRateLimits {
     escalate = false,
   ): number {
     let wait = Math.max(0, waitMs);
+    // lần 429 trước đã quá lâu: sàn đã thôi chặn giữa chừng → tính lại từ đầu
+    const last = this.updatedAt.get(profile);
+    if (last !== undefined && now - last > STRIKES_KEEP_MS)
+      this.strikes.delete(profile);
+    this.updatedAt.set(profile, now);
     if (escalate) {
       const n = (this.strikes.get(profile) ?? 0) + 1;
       this.strikes.set(profile, n);
@@ -34,12 +98,15 @@ export class EmpireRateLimits {
     }
     const next = now + wait;
     if (next > (this.until.get(profile) ?? 0)) this.until.set(profile, next);
+    this.persist(profile, now);
     return (this.until.get(profile) ?? next) - now;
   }
 
   /** Lấy được phiên: sàn đã thôi chặn, lần 429 sau lại tính từ đầu. */
-  clear(profile: string): void {
+  clear(profile: string, now = Date.now()): void {
+    if (!this.strikes.has(profile)) return;
     this.strikes.delete(profile);
+    this.persist(profile, now);
   }
 
   /** Còn phải chờ bao lâu (ms); 0 = gọi được. */

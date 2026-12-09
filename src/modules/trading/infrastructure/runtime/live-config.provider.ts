@@ -70,11 +70,26 @@ export class LiveConfigProvider
   private readonly balances: EmpireBalanceWatcher | null;
   private readonly caseOpener = new EmpireCaseOpener();
   /** Hạn chờ 429 của csgoempire theo hồ sơ, dùng chung: lấy phiên, đăng nhập tay, Chrome nền, mở rương. */
-  private readonly rateLimits = new EmpireRateLimits();
+  private readonly rateLimits: EmpireRateLimits;
+  /** Hạn chờ 429 đã lưu trong Redis được nạp xong (lấy phiên lần đầu phải chờ cái này). */
+  private readonly rateLimitsRestored: Promise<void>;
   constructor() {
     this.locks = process.env.REDIS_URL
       ? new AccountLock(process.env.REDIS_URL)
       : null;
+    const locks = this.locks;
+    this.rateLimits = new EmpireRateLimits(locks ?? undefined, (error) =>
+      this.logger.warn(
+        `csgoempire: không lưu/đọc được hạn chờ 429 trong Redis — ${error instanceof Error ? error.message : String(error)}`,
+      ),
+    );
+    // nạp hạn chờ 429 đã lưu; Redis lỗi thì chạy như chưa từng bị 429 (không chặn đăng nhập)
+    this.rateLimitsRestored = locks
+      ? Promise.resolve()
+          .then(() => locks.connect())
+          .then(() => this.rateLimits.restore())
+          .catch(() => undefined)
+      : Promise.resolve();
     this.balances = this.locks
       ? new EmpireBalanceWatcher(
           this.locks,
@@ -246,6 +261,7 @@ export class LiveConfigProvider
         const credentials = this.credentials(account);
         if (!credentials)
           throw new Error('CSGOEMPIRE_LOGIN_CREDENTIALS_MISSING');
+        await this.rateLimitsRestored;
         const session = await this.sessions.get(profile, {
           credentials,
           credentialsVersion,
@@ -366,6 +382,7 @@ export class LiveConfigProvider
         ),
       ]);
       if (reason) return inactive(reason);
+      await this.rateLimitsRestored;
       const empireSession = await this.sessions.get(
         empire.config.browserProfile,
         {
@@ -435,6 +452,7 @@ export class LiveConfigProvider
       throw new Error('CSGOEMPIRE_LOGIN_IN_PROGRESS');
     const credentials = this.credentials(account);
     // bảo đảm hồ sơ đang đăng nhập đúng tài khoản (xác nhận ở bước lấy phiên)
+    await this.rateLimitsRestored;
     await this.sessions.get(profile, {
       credentials,
       credentialsVersion: this.version(account),
@@ -481,6 +499,7 @@ export class LiveConfigProvider
     const credentials = this.credentials(account);
     if (!credentials) throw new Error('CSGOEMPIRE_LOGIN_CREDENTIALS_REQUIRED');
     // sàn đang giới hạn tần suất: rương để lượt sau, không giữ khóa tài khoản / gọi thêm vào sàn
+    await this.rateLimitsRestored;
     const wait = this.rateLimits.remainingMs(browserProfile);
     if (wait > 0) throw new Error(rateLimitedError('bỏ lượt mở rương', wait));
     return this.locks.with(

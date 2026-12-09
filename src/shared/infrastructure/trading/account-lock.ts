@@ -233,10 +233,58 @@ export class AccountLock {
       .exec();
   }
 
+  /** Hạn chờ 429 csgoempire của một hồ sơ (sống qua lần khởi động lại backend). */
+  async saveEmpireRateLimit(
+    profile: string,
+    state: EmpireRateLimitState | null,
+  ) {
+    if (!state) {
+      await this.redis.hdel(RATE_LIMIT_KEY, profile);
+      return;
+    }
+    await this.redis
+      .multi()
+      .hset(RATE_LIMIT_KEY, profile, JSON.stringify(state))
+      .pexpire(RATE_LIMIT_KEY, RATE_LIMIT_KEEP_MS)
+      .exec();
+  }
+
+  async loadEmpireRateLimits(): Promise<Record<string, EmpireRateLimitState>> {
+    const raw = await this.redis.hgetall(RATE_LIMIT_KEY);
+    const out: Record<string, EmpireRateLimitState> = {};
+    for (const [profile, value] of Object.entries(raw)) {
+      try {
+        const s = JSON.parse(value) as Partial<EmpireRateLimitState>;
+        if (
+          typeof s.until === 'number' &&
+          typeof s.strikes === 'number' &&
+          typeof s.at === 'number'
+        )
+          out[profile] = { until: s.until, strikes: s.strikes, at: s.at };
+      } catch {
+        // bỏ qua bản ghi hỏng
+      }
+    }
+    return out;
+  }
+
   close() {
     this.redis.disconnect();
   }
 }
+
+export interface EmpireRateLimitState {
+  /** Mốc hết hạn chờ (epoch ms). */
+  until: number;
+  /** Số lần mở Chrome liên tiếp bị 429. */
+  strikes: number;
+  /** Lần cập nhật gần nhất (epoch ms). */
+  at: number;
+}
+
+const RATE_LIMIT_KEY = 'trade:empire-rate-limits';
+/** Giữ mức tăng dần 1 giờ sau lần 429 cuối: lâu hơn thì coi như sàn đã thôi chặn. */
+const RATE_LIMIT_KEEP_MS = 60 * 60_000;
 
 const BALANCE_KEEP_MS = 180_000;
 const SPEND_KEEP_MS = 10 * 60_000;
