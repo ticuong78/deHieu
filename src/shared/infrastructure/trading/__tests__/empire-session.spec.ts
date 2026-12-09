@@ -415,6 +415,71 @@ describe('csgoempire session refresh', () => {
     expect(await s.sessions.get('empire-test')).toBe(next);
   });
 
+  it('có tab Chrome nền: làm mới JWT ngay trong tab (không mở Chrome); tab không dùng được thì mở Chrome như cũ; 429 trong tab thì không mở Chrome', async () => {
+    const s = setup();
+    const jwt = (minutes: number, n: string) => {
+      const iat = Math.floor(Date.now() / 1000);
+      const body = Buffer.from(
+        JSON.stringify({ iat, exp: iat + minutes * 60, currency: 'USD' }),
+      ).toString('base64url');
+      return `renew.${body}.${n}`;
+    };
+    const renew = vi.fn((_profile: string, _path: string) =>
+      Promise.resolve({
+        status: 200,
+        json: { success: true, data: { token: jwt(30, 'a') } },
+      }),
+    );
+    const sessions = new EmpireSessions(
+      s.locks as unknown as AccountLock,
+      undefined,
+      undefined,
+      {
+        acquire: () => Promise.resolve(),
+        release: () => undefined,
+        renew,
+      },
+    );
+    const events: unknown[] = [];
+    sessions.onRenew = (_p, e) => events.push(e);
+    const start = Date.now();
+    // chưa có Chrome nền (vừa khởi động): đăng nhập bằng Chrome như cũ
+    renew.mockRejectedValueOnce(
+      new Error('CSGOEMPIRE_INPAGE_UNAVAILABLE: chưa có Chrome nền'),
+    );
+    const first = await sessions.get('empire-test');
+    expect(mocks.launch).toHaveBeenCalledOnce();
+    vi.setSystemTime(start + 20 * 60_000);
+    renew.mockClear();
+    mocks.launch.mockClear();
+    const next = await sessions.get('empire-test');
+    expect(renew).toHaveBeenCalledWith(
+      'empire-test',
+      expect.stringContaining('/api/v2/match-betting/betby/user-session/'),
+    );
+    expect(mocks.launch).not.toHaveBeenCalled();
+    expect(next.token).not.toBe(first.token);
+    expect(next.token.startsWith('renew.')).toBe(true);
+    expect(events.at(-1)).toEqual({ renewed: true });
+
+    // tab chưa sẵn sàng → mở Chrome như cũ
+    vi.setSystemTime(start + 40 * 60_000);
+    renew.mockRejectedValueOnce(
+      new Error('CSGOEMPIRE_INPAGE_UNAVAILABLE: chưa có tab'),
+    );
+    await sessions.get('empire-test');
+    expect(mocks.launch).toHaveBeenCalledOnce();
+
+    // sàn 429 trong tab → không mở Chrome, dùng tiếp token cũ còn hạn
+    vi.setSystemTime(start + 60 * 60_000);
+    mocks.launch.mockClear();
+    renew.mockRejectedValueOnce(
+      new Error('CSGOEMPIRE_RATE_LIMITED: security/token, chờ 30 giây'),
+    );
+    await sessions.get('empire-test');
+    expect(mocks.launch).not.toHaveBeenCalled();
+  });
+
   it('BetBy từ chối JWT đang giữ (worker báo dấu vân tay): lần get kế tiếp lấy JWT mới; JWT khác / báo dồn trong 1 phút thì bỏ qua', async () => {
     const s = setup();
     const first = await s.sessions.get('empire-test');

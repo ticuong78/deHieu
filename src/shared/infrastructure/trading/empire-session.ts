@@ -420,6 +420,14 @@ export class EmpireSessions {
         headers?: Record<string, string>,
       ): Promise<boolean>;
       release(browserProfile: string): void;
+      /**
+       * Làm mới JWT ngay trong tab Chrome nền đang mở (security/token → user-session), không mở
+       * Chrome mới. Ném CSGOEMPIRE_INPAGE_UNAVAILABLE khi chưa có tab dùng được.
+       */
+      renew?(
+        browserProfile: string,
+        sessionPath: string,
+      ): Promise<{ status: number; json: unknown }>;
     },
     /**
      * Tự lấy phiên hỏng liên tiếp tới hết số lần thử (gave up) / lấy lại được sau đó (recovered):
@@ -579,6 +587,68 @@ export class EmpireSessions {
     }
   }
 
+  /** Kết quả làm mới JWT trong tab (để ghi log): thành công, hoặc lý do phải mở Chrome đăng nhập lại. */
+  onRenew?: (
+    browserProfile: string,
+    event: { renewed: true } | { renewed: false; reason: string },
+  ) => void;
+
+  /** null = chưa có tab để làm mới (đi đường mở Chrome). */
+  private renewInPage(
+    browserProfile: string,
+    revision: string,
+    before: CacheEntry | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<EmpireSession | null> {
+    const hooks = this.profileHooks;
+    if (!hooks?.renew) return Promise.resolve(null);
+    const renew = (profile: string, path: string) => hooks.renew!(profile, path);
+    return this.locks.with(
+      [accountResource('csgoempire', browserProfile)],
+      async () => {
+        const sessionPath = before?.sessionPath ?? DEFAULT_SESSION_PATH;
+        let r: { status: number; json: unknown };
+        try {
+          r = await renew(browserProfile, sessionPath);
+        } catch (e) {
+          if (
+            e instanceof Error &&
+            e.message.startsWith('CSGOEMPIRE_INPAGE_UNAVAILABLE')
+          )
+            return null;
+          throw e;
+        }
+        const token = r.status < 400 ? sessionToken(r.json) : null;
+        if (!token)
+          throw new Error(
+            `CSGOEMPIRE_INPAGE_REFRESH_FAILED: user-session HTTP ${r.status}`,
+          );
+        const checked = await checkBetbyToken(token, signal);
+        signal?.throwIfAborted();
+        const session: EmpireSession = {
+          browserProfile,
+          token,
+          expiresAt: checked.expiresAt,
+          apiUrl: BETBY_API_URL,
+          brandId: BETBY_BRAND_ID,
+          sessionId: checked.sessionId,
+          minBet: checked.minBet,
+          ...(before?.session?.userAgent
+            ? { userAgent: before.session.userAgent }
+            : {}),
+        };
+        this.cache.set(browserProfile, {
+          revision,
+          session,
+          refreshAt: refreshAtOf(checked.expiresAt, checked.issued),
+          sessionPath,
+        });
+        return session;
+      },
+      { waitMs: LOCK_WAIT_MS, signal },
+    );
+  }
+
   /** Một lần tự lấy phiên hỏng: hẹn lần thử kế (giãn dần); hết lượt → bỏ cuộc và báo. */
   private countFailure(browserProfile: string, revision: string, e: unknown) {
     const code =
@@ -657,6 +727,28 @@ export class EmpireSessions {
     before: CacheEntry | undefined,
   ): Promise<EmpireSession> {
     try {
+      // Có tab Chrome nền đang đăng nhập: xin JWT mới ngay trong tab (2 request) thay vì mở Chrome
+      // mới và tải lại cả trang. Không được (chưa có tab, sàn đăng xuất…) → đăng nhập như cũ; riêng
+      // 429 / tài khoản bận thì KHÔNG mở Chrome (chỉ làm sàn chặn lâu hơn).
+      if (!options.force && !options.headed && this.profileHooks?.renew) {
+        try {
+          const renewed = await this.renewInPage(
+            browserProfile,
+            revision,
+            before,
+            options.signal,
+          );
+          if (renewed) {
+            this.onRenew?.(browserProfile, { renewed: true });
+            return renewed;
+          }
+        } catch (e) {
+          const message = e instanceof Error ? e.message : String(e);
+          if (isTransientSessionError(message) || options.signal?.aborted)
+            throw e;
+          this.onRenew?.(browserProfile, { renewed: false, reason: message });
+        }
+      }
       try {
         return await this.open(browserProfile, revision, options);
       } catch (e) {
@@ -1104,6 +1196,7 @@ export class EmpireSessions {
           this.cache.set(browserProfile, {
             revision: cacheRevision,
             session,
+            sessionPath: sessionPathOf(res),
             // Refresh normal 30-minute tokens with 10 minutes left. If the
             // provider issues a shorter token, avoid refreshing on every poll.
             refreshAt:
@@ -1223,10 +1316,108 @@ interface CacheEntry {
   /** Lần gần nhất worker báo JWT đang giữ bị BetBy từ chối (giới hạn ép làm mới). */
   invalidatedAt?: number;
   lastError?: string;
+  /** Đường dẫn user-session trang đã dùng để cấp JWT (để làm mới trong tab gọi đúng nó). */
+  sessionPath?: string;
 }
 
 const usable = (s: EmpireSession, now: number) =>
   s.expiresAt > now + STALE_TOKEN_MARGIN_MS;
+
+/** Origin/brand BetBy của csgoempire (quan sát từ HAR). */
+const BETBY_API_URL = 'https://api-h-c7818b61-608.sptpub.com';
+const BETBY_BRAND_ID = '2432911154364948480';
+/** Trang cấp JWT USD qua đường dẫn này (ví tiền EMP, hiển thị USD). */
+const DEFAULT_SESSION_PATH =
+  '/api/v2/match-betting/betby/user-session/en/USD/EMP';
+
+function sessionPathOf(response: {
+  url?: () => string;
+}): string | undefined {
+  try {
+    const path = new URL(response.url?.() ?? '').pathname;
+    return path.startsWith('/api/v2/match-betting/betby/user-session/')
+      ? path
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Làm mới khi còn 10 phút; token ngắn bất thường thì ở 80% vòng đời (không làm mới mỗi nhịp). */
+function refreshAtOf(expiresAt: number, issued: number) {
+  return expiresAt - REFRESH_BEFORE_EXPIRY_MS > issued
+    ? expiresAt - REFRESH_BEFORE_EXPIRY_MS
+    : issued + (expiresAt - issued) * 0.8;
+}
+
+/**
+ * Kiểm JWT vừa xin trong tab giống luồng đăng nhập: hạn dùng, tiền tệ USD, và BetBy identify chấp
+ * nhận (cùng tiền tệ, không bị chặn). Ném mã lỗi CSGOEMPIRE_* như luồng đăng nhập.
+ */
+async function checkBetbyToken(token: string, signal?: AbortSignal) {
+  let claims: { exp?: unknown; iat?: unknown; currency?: unknown } | null;
+  try {
+    claims = JSON.parse(
+      Buffer.from(token.split('.')[1] ?? '', 'base64url').toString(),
+    ) as typeof claims;
+  } catch {
+    claims = null;
+  }
+  const exp = claims?.exp;
+  if (typeof exp !== 'number' || !Number.isFinite(exp * 1000))
+    throw new Error('CSGOEMPIRE_SESSION_INVALID: expiry_invalid');
+  const expiresAt = exp * 1000;
+  if (expiresAt < Date.now() + 60_000)
+    throw new Error('CSGOEMPIRE_SESSION_INVALID: expiry_too_short');
+  if (claims?.currency !== 'USD')
+    throw new Error('CSGOEMPIRE_SESSION_INVALID: currency_unsupported');
+  const issued =
+    typeof claims.iat === 'number' && Number.isFinite(claims.iat)
+      ? claims.iat * 1000
+      : Date.now();
+  const sessionId = randomUUID();
+  const identify = await fetch(
+    `${BETBY_API_URL}/api/v2/auth/brand/${BETBY_BRAND_ID}/identify`,
+    {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'X-Session-Id': sessionId,
+        Origin: 'https://csgoempire.com',
+        Referer: 'https://csgoempire.com/',
+      },
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(15_000)])
+        : AbortSignal.timeout(15_000),
+      redirect: 'error',
+    },
+  );
+  if (identify.status >= 500)
+    throw new Error('CSGOEMPIRE_SESSION_REFRESH_FAILED');
+  if (!identify.ok)
+    throw new Error(
+      identify.status === 401
+        ? SESSION_EXPIRED
+        : 'CSGOEMPIRE_SESSION_IDENTIFY_FAILED',
+    );
+  const who = (await identify.json()) as {
+    currency?: string;
+    currency_detail?: { min_bet?: string };
+    geo?: { blocked?: boolean };
+    blocked_rm?: boolean;
+  };
+  if (who.geo?.blocked || who.blocked_rm)
+    throw new Error('CSGOEMPIRE_SESSION_ACCESS_BLOCKED');
+  if (who.currency !== 'USD')
+    throw new Error(
+      'CSGOEMPIRE_SESSION_INVALID: identify_currency_unsupported',
+    );
+  return {
+    expiresAt,
+    issued,
+    sessionId,
+    minBet: Number(who.currency_detail?.min_bet ?? '0.1'),
+  };
+}
 
 interface InPageUser {
   status: number;

@@ -67,6 +67,10 @@ export function loggedOutBy(location: string | null | undefined) {
 }
 /** Trang xin JWT BetBy (luồng phiên của bot dùng); Chrome nền KHÔNG được gọi. */
 const BETBY_SESSION_PATH = '/api/v2/match-betting/betby/user-session/';
+/** Bước 1 của luồng cấp JWT BetBy (trang tự gọi): token bảo mật 10 phút. */
+const SECURITY_TOKEN_PATH = '/api/v2/user/security/token';
+/** Đánh dấu request cấp JWT do CHÍNH app gửi (làm mới trong tab): route cho qua và gỡ header này. */
+const RENEW_HEADER = 'x-arb-renew';
 const META = '/api/v2/metadata';
 const RATES = '/api/v2/metadata/exchange-rates';
 
@@ -309,6 +313,72 @@ export class EmpireBalanceWatcher {
         await page.close().catch(() => undefined);
       }
     };
+    const prev = w.calling ?? Promise.resolve();
+    const next = prev.catch(() => undefined).then(run);
+    w.calling = next;
+    try {
+      return await next;
+    } finally {
+      if (w.calling === next) w.calling = null;
+    }
+  }
+
+  /**
+   * Làm mới JWT BetBy NGAY TRONG tab đang mở (cùng cookie, header, TLS của trang): gọi đúng 2 API
+   * trang vẫn gọi — security/token rồi user-session — thay vì mở Chrome mới và tải lại cả trang
+   * (~12 API + ~100 file). Không có tab sẵn sàng → CSGOEMPIRE_INPAGE_UNAVAILABLE (không tự mở Chrome).
+   */
+  async renewSession(
+    profile: string,
+    sessionPath: string,
+  ): Promise<EmpireApiResult> {
+    if (!sessionPath.startsWith(BETBY_SESSION_PATH))
+      throw new Error('CSGOEMPIRE_API_PATH_INVALID');
+    const w = this.watched.get(profile);
+    const unavailable = (why: string) =>
+      new Error(`CSGOEMPIRE_INPAGE_UNAVAILABLE: ${why}`);
+    const run = async () => {
+      const page = w?.page;
+      if (!w || w.paused) throw unavailable('Chrome nền đang nhường hồ sơ');
+      if (!page || page.isClosed()) throw unavailable('chưa có tab');
+      if (!w.headers || !onEmpire(page))
+        throw unavailable('tab chưa sẵn sàng (thiếu header trang)');
+      const device = Object.entries(w.headers).find(
+        ([k]) => k.toLowerCase() === 'x-empire-device-identifier',
+      )?.[1];
+      if (!device) throw unavailable('thiếu device identifier');
+      const headers = { ...w.headers, 'X-Requested-With': 'XMLHttpRequest' };
+      const token = await fetchInPage(page, SECURITY_TOKEN_PATH, headers, {
+        method: 'POST',
+        body: { uuid: device, code: '0000', type: 'standard' },
+      });
+      const limited = rateLimit('security/token', token);
+      if (limited) {
+        this.rateLimits?.note(profile, limited.waitMs);
+        throw limited;
+      }
+      const logout = loggedOutBy(token.location);
+      const security = (token.json as { token?: unknown } | null)?.token;
+      if (logout || token.status >= 400 || typeof security !== 'string')
+        throw new Error(
+          `CSGOEMPIRE_INPAGE_REFRESH_FAILED: security/token HTTP ${token.status}${logout ? ` (${logout})` : ''}`,
+        );
+      const session = await fetchInPage(
+        page,
+        sessionPath,
+        { ...headers, [RENEW_HEADER]: '1' },
+        { method: 'POST', body: { security_token: security } },
+      );
+      const sessionLimited = rateLimit('user-session', session);
+      if (sessionLimited) {
+        this.rateLimits?.note(profile, sessionLimited.waitMs);
+        throw sessionLimited;
+      }
+      return session;
+    };
+    if (!w) throw unavailable('chưa có Chrome nền');
+    // xếp hàng với đọc số dư / gọi API khác trên cùng tab
+    await w.reading?.catch(() => undefined);
     const prev = w.calling ?? Promise.resolve();
     const next = prev.catch(() => undefined).then(run);
     w.calling = next;
@@ -564,8 +634,9 @@ export class EmpireBalanceWatcher {
         this.log(
           `csgoempire ${profile}: Chrome nền đọc số dư lỗi — ${code} (đọc lại sau ${Math.round(wait / 1000)} giây)`,
         );
-        // trang hỏng / bị đăng xuất: đóng để lần sau mở lại sạch
-        await this.closeBrowser(profile, w);
+        // GIỮ Chrome và tab: lần đọc sau fetch lại trong trang / tải lại trang khi cần. Đóng rồi mở
+        // lại = khởi động Chrome + tải trọn trang (~100–300 request) mỗi lần lỗi → dễ bị 429.
+        if (w.page?.isClosed()) await this.closeBrowser(profile, w);
         throw e;
       } finally {
         w.reading = null;
@@ -651,6 +722,13 @@ export class EmpireBalanceWatcher {
     return context.route(
       (url) => url.pathname.startsWith(BETBY_SESSION_PATH),
       (route) => {
+        const headers = route.request().headers();
+        if (headers[RENEW_HEADER]) {
+          // request làm mới JWT của app: cho đi, không để header nội bộ lọt ra sàn
+          const { [RENEW_HEADER]: _mark, ...rest } = headers;
+          void _mark;
+          return route.continue({ headers: rest });
+        }
         w.blockedBetby++;
         return route.abort('blockedbyclient');
       },

@@ -337,27 +337,74 @@ describe('Chrome nền đọc số dư csgoempire', () => {
     await w.closeAll();
   });
 
-  it('nhịp 2 giây (đặt qua env); lỗi liên tiếp thì giãn nhịp 4s → 8s… để không dội sàn, đọc được thì về nhịp thường', async () => {
+  it('nhịp 2 giây (đặt qua env); lỗi liên tiếp thì giãn nhịp 4s → 8s… để không dội sàn, đọc được thì về nhịp thường; lỗi không đóng Chrome', async () => {
     vi.useFakeTimers();
-    browser({ meta: [403, null] });
+    const b = browser({ meta: [403, null] }, { meta: [403, null] }, ok);
     const s = sink();
     const w = new EmpireBalanceWatcher(s, () => undefined, 2_000, 600_000);
     w.want('empire-13');
     await vi.advanceTimersByTimeAsync(0);
-    expect(mocks.launch).toHaveBeenCalledTimes(1); // lần 1 lỗi → chờ 4s
+    expect(b.page.goto).toHaveBeenCalledTimes(1); // lần 1 lỗi → chờ 4s
     await vi.advanceTimersByTimeAsync(2_000);
-    expect(mocks.launch).toHaveBeenCalledTimes(1); // nhịp 2s bị bỏ qua vì đang giãn
+    expect(b.page.goto).toHaveBeenCalledTimes(1); // nhịp 2s bị bỏ qua vì đang giãn
     await vi.advanceTimersByTimeAsync(2_000);
-    expect(mocks.launch).toHaveBeenCalledTimes(2); // lần 2 lỗi → chờ 8s
+    expect(b.page.goto).toHaveBeenCalledTimes(2); // lần 2 lỗi → chờ 8s
     await vi.advanceTimersByTimeAsync(6_000);
-    expect(mocks.launch).toHaveBeenCalledTimes(2);
-    // sàn hết từ chối
-    browser(ok);
+    expect(b.page.goto).toHaveBeenCalledTimes(2);
+    // sàn hết từ chối: đọc lại trên CHÍNH tab đó, không khởi động Chrome mới
     await vi.advanceTimersByTimeAsync(2_000);
-    expect(mocks.launch).toHaveBeenCalledTimes(3);
+    expect(b.page.goto).toHaveBeenCalledTimes(3);
+    expect(mocks.launch).toHaveBeenCalledTimes(1);
+    expect(b.context.close).not.toHaveBeenCalled();
     expect(s.saveEmpireBalance).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(2_000);
     expect(s.saveEmpireBalance).toHaveBeenCalledTimes(2); // về nhịp 2 giây
+    await w.closeAll();
+  });
+
+  it('làm mới JWT trong tab: security/token (uuid = device id) rồi user-session có dấu cho route đi qua; chưa có tab thì báo INPAGE_UNAVAILABLE', async () => {
+    const b = browser(ok);
+    const w = new EmpireBalanceWatcher(sink());
+    const path = '/api/v2/match-betting/betby/user-session/en/USD/EMP';
+    await expect(w.renewSession('empire-20', path)).rejects.toThrow(
+      'CSGOEMPIRE_INPAGE_UNAVAILABLE',
+    );
+    await w.readNow('empire-20');
+    const calls: {
+      url: string;
+      headers: Record<string, string>;
+      body: unknown;
+    }[] = [];
+    b.page.evaluate.mockImplementation(((
+      _fn: unknown,
+      arg: { url: string; headers: Record<string, string>; body: unknown },
+    ) => {
+      calls.push(arg);
+      return Promise.resolve({
+        status: 200,
+        json: arg.url.endsWith('/security/token')
+          ? { success: true, token: 'sec' }
+          : { success: true, data: { token: 'jwt' } },
+        type: 'application/json',
+      });
+    }) as never);
+    const r = await w.renewSession('empire-20', path);
+    expect(r.json).toEqual({ success: true, data: { token: 'jwt' } });
+    expect(calls.map((c) => c.url)).toEqual([
+      '/api/v2/user/security/token',
+      path,
+    ]);
+    expect(calls[0].body).toEqual({
+      uuid: 'dev-123',
+      code: '0000',
+      type: 'standard',
+    });
+    expect(calls[1].body).toEqual({ security_token: 'sec' });
+    expect(calls[1].headers['x-arb-renew']).toBe('1');
+    expect(calls[0].headers['x-arb-renew']).toBeUndefined();
+    await expect(
+      w.renewSession('empire-20', '/api/v2/metadata'),
+    ).rejects.toThrow('CSGOEMPIRE_API_PATH_INVALID');
     await w.closeAll();
   });
 
@@ -378,7 +425,7 @@ describe('Chrome nền đọc số dư csgoempire', () => {
     await w.closeAll();
   });
 
-  it('đọc lỗi: ghi lý do vào Redis (worker báo đúng), đóng Chrome để lần sau mở lại sạch', async () => {
+  it('đọc lỗi: ghi lý do vào Redis (worker báo đúng), GIỮ Chrome (mở lại = tải trọn trang, dễ bị 429)', async () => {
     const b = browser({ meta: [403, null], rates: [200, rates] });
     const s = sink();
     const log = vi.fn();
@@ -390,7 +437,7 @@ describe('Chrome nền đọc số dư csgoempire', () => {
       expect.stringMatching(/^csgoempire:/),
       expect.stringContaining('metadata (trang tự gọi) HTTP 403'),
     );
-    expect(b.context.close).toHaveBeenCalled();
+    expect(b.context.close).not.toHaveBeenCalled();
     expect(log).toHaveBeenCalled();
     await w.closeAll();
   });

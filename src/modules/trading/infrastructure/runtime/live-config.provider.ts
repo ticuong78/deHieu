@@ -114,6 +114,8 @@ export class LiveConfigProvider
                     headers,
                   ),
                 release: (profile) => this.balances!.resume(profile),
+                renew: (profile, sessionPath) =>
+                  this.balances!.renewSession(profile, sessionPath),
               }
             : undefined,
           (profile, event) => {
@@ -128,6 +130,15 @@ export class LiveConfigProvider
           this.rateLimits,
         )
       : null;
+    if (this.sessions)
+      this.sessions.onRenew = (profile, e) =>
+        e.renewed
+          ? this.logger.log(
+              `csgoempire ${profile}: đã làm mới JWT ngay trong tab Chrome nền (không mở Chrome mới)`,
+            )
+          : this.logger.warn(
+              `csgoempire ${profile}: không làm mới JWT trong tab được — ${e.reason.slice(0, 200)}; mở Chrome đăng nhập lại`,
+            );
     if (this.sessions)
       this.sessions.onRefreshFailed = (profile, e) =>
         this.logger.warn(
