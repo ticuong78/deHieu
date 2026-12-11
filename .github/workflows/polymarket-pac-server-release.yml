@@ -1,0 +1,40 @@
+# Build PolymarketPacServer.exe (deploy/polymarket-pac-server) và đăng lên GitHub Releases.
+# Phát hành: git tag polymarket-pac-server-v1.0.0 && git push origin polymarket-pac-server-v1.0.0
+name: Polymarket PAC Server release
+
+on:
+  push:
+    tags:
+      - 'polymarket-pac-server-v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build PolymarketPacServer.exe
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME -replace '^polymarket-pac-server-v', ''
+          ./deploy/polymarket-pac-server/build.ps1 -Version $version
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = $env:GITHUB_REF_NAME -replace '^polymarket-pac-server-v', ''
+          $notes = @"
+          Polymarket PAC Server v$version: PAC server cục bộ để trình duyệt đưa polymarket.com qua proxy VPS.
+          Tải PolymarketPacServer.exe, mở lên, chọn trình duyệt rồi bấm Chạy server (Windows hỏi quyền admin một lần).
+          Hướng dẫn: docs/polymarket-pac-server.md. Kiểm tra file: so SHA256 với PolymarketPacServer.exe.sha256.
+          "@
+          gh release create $env:GITHUB_REF_NAME `
+            deploy/polymarket-pac-server/dist/PolymarketPacServer.exe `
+            deploy/polymarket-pac-server/dist/PolymarketPacServer.exe.sha256 `
+            --title "Polymarket PAC Server v$version" `
+            --notes $notes

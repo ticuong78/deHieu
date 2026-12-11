@@ -1,7 +1,7 @@
-# Phục vụ file PAC cho Microsoft Edge tại http://127.0.0.1:<Port>/proxy.pac.
-# Edge không đọc PAC qua file://, nên cần một địa chỉ http. Chỉ nghe loopback: máy khác không truy cập được.
+# Polymarket PAC Server (chế độ script): phục vụ file PAC cho trình duyệt tại http://127.0.0.1:<Port>/proxy.pac.
+# Trình duyệt Chromium không đọc PAC qua file://, nên cần một địa chỉ http. Chỉ nghe loopback: máy khác không truy cập được.
 # File được đọc lại mỗi lần Edge xin, nên sửa PAC xong chỉ cần khởi động lại Edge.
-# Thường không chạy trực tiếp: dùng ./deploy/edge-pac.cmd start|stop|status|...
+# Thường không chạy trực tiếp: dùng ./deploy/polymarket-pac-server.cmd start|stop|status|...
 param(
     [int]$Port = 8787,
     [string]$PacFile = (Join-Path $PSScriptRoot 'proxy.pac')

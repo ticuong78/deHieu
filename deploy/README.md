@@ -342,8 +342,8 @@ Nếu VPS đã cài Squid theo hướng dẫn cũ:
 
 3. Kiểm tra các service vừa khởi động và kết nối ra ngoài. Nếu Squid chỉ phục vụ dự án này,
    dừng và tắt tự khởi động bằng `sudo systemctl disable --now squid`.
-   **Lưu ý:** Squid hiện tại trên VPS là proxy cá nhân cho Edge (cổng 3129, xem
-   [docs/edge-polymarket-proxy.md](../docs/edge-polymarket-proxy.md)); đừng tắt nếu vẫn dùng.
+   **Lưu ý:** Squid hiện tại trên VPS là proxy cá nhân cho trình duyệt (Polymarket PAC Server, cổng 3129, xem
+   [docs/polymarket-pac-server.md](../docs/polymarket-pac-server.md)); đừng tắt nếu vẫn dùng.
    Có thể gỡ gói sau đó bằng `sudo apt remove squid`.
 
 Nginx/Caddy ở phần tiếp theo tiếp tục cung cấp HTTPS/WSS cho các kết nối vào backend.

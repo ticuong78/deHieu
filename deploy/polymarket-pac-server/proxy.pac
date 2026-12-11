@@ -1,4 +1,4 @@
-// PAC cho Microsoft Edge: chỉ polymarket.com (và tên miền con) đi qua Squid TLS trên VPS.
+// Polymarket PAC Server: chỉ polymarket.com (và tên miền con) đi qua Squid TLS trên VPS.
 // Mọi trang khác kết nối trực tiếp. Sửa xong: khởi động lại Edge (server đọc lại file mỗi lần Edge xin).
 function FindProxyForURL(url, host) {
   host = host.toLowerCase();
