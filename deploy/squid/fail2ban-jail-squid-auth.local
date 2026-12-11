@@ -1,0 +1,9 @@
+[squid-auth]
+enabled  = true
+port     = 3129
+filter   = squid-auth
+logpath  = /var/log/squid/access.log
+backend  = auto
+findtime = 10m
+maxretry = 30
+bantime  = 1h

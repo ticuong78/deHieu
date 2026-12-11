@@ -1,0 +1,10 @@
+#!/bin/sh
+# Chép chứng chỉ Let's Encrypt của Caddy (api.dehieu.tech) cho Squid; chỉ reconfigure khi chứng chỉ đổi.
+set -e
+SRC=/var/lib/caddy/.local/share/caddy/certificates/acme-v02.api.letsencrypt.org-directory/api.dehieu.tech
+DST=/etc/squid/tls
+install -d -m 750 -o root -g proxy "$DST"
+if cmp -s "$SRC/api.dehieu.tech.crt" "$DST/cert.pem" && cmp -s "$SRC/api.dehieu.tech.key" "$DST/key.pem"; then exit 0; fi
+install -m 644 -o root -g proxy "$SRC/api.dehieu.tech.crt" "$DST/cert.pem"
+install -m 640 -o root -g proxy "$SRC/api.dehieu.tech.key" "$DST/key.pem"
+if systemctl is-active --quiet squid; then squid -k reconfigure; fi

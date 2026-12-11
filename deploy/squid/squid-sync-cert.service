@@ -1,0 +1,5 @@
+[Unit]
+Description=Chép chứng chỉ Caddy cho Squid TLS proxy
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/squid-sync-cert

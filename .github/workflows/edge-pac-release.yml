@@ -1,0 +1,38 @@
+# Build EdgePac.exe (deploy/edge-pac) và đăng lên GitHub Releases.
+# Phát hành: git tag edge-pac-v1.0.0 && git push origin edge-pac-v1.0.0
+name: EdgePac release
+
+on:
+  push:
+    tags:
+      - 'edge-pac-v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build EdgePac.exe
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME -replace '^edge-pac-v', ''
+          ./deploy/edge-pac/build.ps1 -Version $version
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $notes = @"
+          EdgePac: cửa sổ Bật/Tắt server PAC cho Microsoft Edge (chỉ polymarket.com đi qua proxy VPS).
+          Hướng dẫn: docs/edge-polymarket-proxy.md. Kiểm tra file: so SHA256 với EdgePac.exe.sha256.
+          "@
+          gh release create $env:GITHUB_REF_NAME `
+            deploy/edge-pac/dist/EdgePac.exe `
+            deploy/edge-pac/dist/EdgePac.exe.sha256 `
+            --title "EdgePac $($env:GITHUB_REF_NAME -replace '^edge-pac-v', 'v')" `
+            --notes $notes
