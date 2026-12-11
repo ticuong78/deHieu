@@ -1,4 +1,4 @@
-# Build PolymarketPacServer.exe (deploy/polymarket-pac-server) và đăng lên GitHub Releases.
+# Build PolymarketPacServer.exe (deploy/polymarket-pac-server) và đăng file exe lên GitHub Releases.
 # Phát hành: git tag polymarket-pac-server-v1.0.0 && git push origin polymarket-pac-server-v1.0.0
 name: Polymarket PAC Server release
 
@@ -14,7 +14,7 @@ jobs:
   release:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Build PolymarketPacServer.exe
         shell: pwsh
@@ -27,14 +27,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $version = $env:GITHUB_REF_NAME -replace '^polymarket-pac-server-v', ''
-          $notes = @"
-          Polymarket PAC Server v$version: PAC server cục bộ để trình duyệt đưa polymarket.com qua proxy VPS.
-          Tải PolymarketPacServer.exe, mở lên, chọn trình duyệt rồi bấm Chạy server (Windows hỏi quyền admin một lần).
-          Hướng dẫn: docs/polymarket-pac-server.md. Kiểm tra file: so SHA256 với PolymarketPacServer.exe.sha256.
-          "@
-          gh release create $env:GITHUB_REF_NAME `
-            deploy/polymarket-pac-server/dist/PolymarketPacServer.exe `
-            deploy/polymarket-pac-server/dist/PolymarketPacServer.exe.sha256 `
-            --title "Polymarket PAC Server v$version" `
-            --notes $notes
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:GITHUB_REF_NAME
+          $version = $tag -replace '^polymarket-pac-server-v', ''
+          $assets = @(
+            'deploy/polymarket-pac-server/dist/PolymarketPacServer.exe',
+            'deploy/polymarket-pac-server/dist/PolymarketPacServer.exe.sha256'
+          )
+          $notes = @(
+            "Polymarket PAC Server v${version}: PAC server cục bộ để trình duyệt đưa polymarket.com qua proxy VPS.",
+            '',
+            'Tải PolymarketPacServer.exe, mở lên, chọn trình duyệt rồi bấm Chạy server (Windows hỏi quyền admin một lần).',
+            'Hướng dẫn: docs/polymarket-pac-server.md. Kiểm tra file: so SHA256 với PolymarketPacServer.exe.sha256.'
+          ) -join "`n"
+
+          # Release đã có (ví dụ tạo tay trên web): chỉ tải exe lên, ghi đè nếu trùng tên.
+          gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag @assets --clobber --repo $env:GITHUB_REPOSITORY
+          } else {
+            gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --title "Polymarket PAC Server v${version}" --notes $notes
+          }
+          if ($LASTEXITCODE -ne 0) { throw "gh release loi (exit $LASTEXITCODE)." }
